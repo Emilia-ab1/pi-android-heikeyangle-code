@@ -1,14 +1,8 @@
 package app.pi.ui.terminal
 
-import app.pi.concurrency.rethrowIfCancellation
-
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
-import android.system.Os
-import android.system.OsConstants
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -16,21 +10,23 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.pi.concurrency.rethrowIfCancellation
 import app.pi.i18n.tr
 import app.pi.runtime.GuestEngine
 import app.pi.runtime.ProrootLaunchHandle
 import app.pi.runtime.PtyLauncher
 import app.pi.runtime.RuntimePreferences
 import app.pi.runtime.termux.GuestSystem
-import com.termux.terminal.TerminalEmulator
-import com.termux.terminal.TerminalSession
-import com.termux.terminal.TerminalSessionClient
-import com.termux.view.TerminalView
+import io.github.sagernet.libghostty.GhosttyCursorStyle
+import io.github.sagernet.libghostty.GhosttyTerminalSession
+import io.github.sagernet.libghostty.GhosttyTerminalView
 import java.io.File
 import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,22 +34,23 @@ import kotlinx.coroutines.withContext
 /**
  * 进程级持久化多标签终端管理器：
  * - 退出终端页回到对话/项目时**绝不杀死**正在运行的 Shell（开发服务器、`npm run dev`、`git`、`vim`、`pi` TUI 全部后台存活）；
- * - 基于 Termux 原生 `TerminalSession` + `libtermux.so` 真内核 `forkpty` / `TIOCSWINSZ` / `SIGWINCH`，
- *   软键盘弹出、旋转屏幕、双指缩放时真实重排终端行列，彻底告别旧版 `script(1)` 冻结网格缩字；
- * - 磁盘准备与命令拼接在 `Dispatchers.IO` 完成，仅在主线程构造 `TerminalSession`（同时满足 `tawcroot` 的
- *   `PR_SET_PDEATHSIG` 绑定常驻主线程的约束，杜绝 60 秒后误杀）。
+ * - 基于 Ghostty `libghostty-vt` + 原生 OpenGL ES 渲染器（MIT）与自研 `libpipty.so` 真内核 PTY，
+ *   完整支持 TrueColor、Kitty 键盘协议、OSC 7/8/52/9;4、软键盘防抖重排、CJK 预编辑与滚动搜索；
+ * - 磁盘准备与命令拼接在 `Dispatchers.IO` 完成，仅在主线程调用 `PiPtyTransport.spawn()`（同时满足 `tawcroot`
+ *   的 `PR_SET_PDEATHSIG` 绑定常驻主线程的约束，杜绝 60 秒后误杀）。
  */
 object PiTerminalManager {
 
     private const val TAG = "PiTerminal"
     const val MAX_TABS = 6
-    private const val TRANSCRIPT_ROWS = TerminalEmulator.DEFAULT_TERMINAL_TRANSCRIPT_ROWS
+    private const val MAX_SCROLLBACK_BYTES = 16L * 1024L * 1024L
 
     data class Tab(
         val id: Int,
         val initialGuestCwd: String,
         val engine: GuestEngine,
-        val session: TerminalSession,
+        val session: GhosttyTerminalSession,
+        val transport: PiPtyTransport,
         val prorootTmp: File? = null,
         val launchToken: String? = null,
         val prorootHandle: ProrootLaunchHandle? = null,
@@ -62,11 +59,11 @@ object PiTerminalManager {
         var title by mutableStateOf(shortDirLabel(initialGuestCwd))
         var running by mutableStateOf(true)
         var exitCode by mutableStateOf<Int?>(null)
+        internal var observerJob: Job? = null
     }
 
     private val nextId = AtomicInteger(1)
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
     val tabs = mutableStateListOf<Tab>()
     var activeTabId by mutableStateOf<Int?>(null)
@@ -89,43 +86,32 @@ object PiTerminalManager {
     val activeTab: Tab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.lastOrNull()
 
-    private var attachedViewRef: WeakReference<TerminalView>? = null
-    private var lastAttachedSessionRef: WeakReference<TerminalSession>? = null
+    private var attachedViewRef: WeakReference<GhosttyTerminalView>? = null
     private var lastPalette: TerminalPalette? = null
     private var appContext: Context? = null
     private var fontLoaded = false
 
-    fun attachView(view: TerminalView?, palette: TerminalPalette) {
+    fun attachView(view: GhosttyTerminalView?, palette: TerminalPalette) {
         if (view == null) {
             attachedViewRef = null
-            lastAttachedSessionRef = null
             return
         }
-        val currentSession = activeTab?.session
         val sameView = attachedViewRef?.get() === view
-        val sameSession = lastAttachedSessionRef?.get() === currentSession
         val samePalette = lastPalette == palette
-        if (sameView && sameSession && samePalette) return
+        if (sameView && samePalette) return
         attachedViewRef = WeakReference(view)
-        lastAttachedSessionRef = if (currentSession != null) WeakReference(currentSession) else null
-        lastPalette = palette
-        if (!samePalette || !sameSession) {
-            palette.applyTo(currentSession?.emulator)
+        if (!samePalette) {
+            applyPalette(palette)
         }
-        view.onScreenUpdated()
     }
 
     fun applyPalette(palette: TerminalPalette) {
-        val changed = lastPalette != palette
+        if (lastPalette == palette && tabs.isEmpty()) return
         lastPalette = palette
-        var applied = false
+        val theme = palette.toGhosttyTheme()
         for (tab in tabs) {
-            val emu = tab.session.emulator ?: continue
-            palette.applyTo(emu)
-            applied = true
-        }
-        if (changed || applied) {
-            attachedViewRef?.get()?.onScreenUpdated()
+            tab.session.setTheme(theme)
+            tab.session.setColorScheme(palette.isDark)
         }
     }
 
@@ -152,7 +138,12 @@ object PiTerminalManager {
         val clamped = nextSp.coerceIn(TerminalPreferences.MIN_FONT_SP, TerminalPreferences.MAX_FONT_SP)
         fontSizeSp = clamped
         if (showToast) {
-            showToast("${clamped.toInt()}sp")
+            val label = if (clamped % 1f == 0f) {
+                "${clamped.toInt()}sp"
+            } else {
+                String.format(Locale.US, "%.1fsp", clamped)
+            }
+            showToast(label)
         }
         val app = context.applicationContext ?: context
         scope.launch(Dispatchers.IO) {
@@ -220,46 +211,120 @@ object PiTerminalManager {
         spawning = true
         lastError = null
         scope.launch {
+            var session: GhosttyTerminalSession? = null
+            var prorootHandle: ProrootLaunchHandle? = null
+            var tabRegistered = false
             try {
                 val plan = withContext(Dispatchers.IO) {
                     PtyLauncher.prepareDirectPty(context = app, guestCwdOverride = guestCwd)
                 }
                 val id = nextId.getAndIncrement()
-                val client = TabSessionClient(app, id)
-                val prorootHandle = if (plan.engine == GuestEngine.Proroot && plan.prorootTmp != null) {
+                prorootHandle = if (plan.engine == GuestEngine.Proroot && plan.prorootTmp != null) {
                     runCatching { ProrootLaunchHandle.arm(plan.prorootTmp, plan.launchToken) }.getOrNull()
                 } else {
                     null
                 }
-                val session = TerminalSession(
-                    plan.executablePath,
-                    plan.hostCwd,
-                    plan.argv,
-                    plan.env,
-                    TRANSCRIPT_ROWS,
-                    client,
+
+                val ghosttySession = GhosttyTerminalSession(
+                    context = app,
+                    options = GhosttyTerminalSession.Options(
+                        columns = 80,
+                        rows = 24,
+                        maxScrollbackBytes = MAX_SCROLLBACK_BYTES,
+                        reportedVersion = "Pi Terminal",
+                        terminfoName = "xterm-256color",
+                        defaultCursorStyle = GhosttyCursorStyle.BLOCK,
+                        defaultCursorBlink = true,
+                    ),
                 )
-                session.mSessionName = shortDirLabel(plan.guestCwd)
+                session = ghosttySession
+
+                lastPalette?.let { palette ->
+                    ghosttySession.setTheme(palette.toGhosttyTheme())
+                    ghosttySession.setColorScheme(palette.isDark)
+                }
+                ghosttySession.eventListener = object : GhosttyTerminalSession.EventListener {
+                    override fun onNotification(
+                        session: GhosttyTerminalSession,
+                        title: String,
+                        body: String,
+                    ) {
+                        val msg = listOf(title.trim(), body.trim())
+                            .filter { it.isNotEmpty() }
+                            .joinToString(": ")
+                        if (msg.isNotEmpty()) {
+                            showToast(msg)
+                        }
+                    }
+                }
+
+                // Spawn on Dispatchers.Main.immediate (permanent Android main thread)
+                // so tawcroot's PR_SET_PDEATHSIG never fires on worker-thread expiry.
+                val transport = PiPtyTransport.spawn(
+                    plan = plan,
+                    session = ghosttySession,
+                    prorootHandle = prorootHandle,
+                )
+                ghosttySession.transport = transport
+
                 val tab = Tab(
                     id = id,
                     initialGuestCwd = plan.guestCwd,
                     engine = plan.engine,
-                    session = session,
+                    session = ghosttySession,
+                    transport = transport,
                     prorootTmp = plan.prorootTmp,
                     launchToken = plan.launchToken,
                     prorootHandle = prorootHandle,
                     system = plan.system,
                 )
+                tab.observerJob = observeSession(tab)
                 tabs.add(tab)
+                tabRegistered = true
                 activeTabId = id
-                lastPalette?.applyTo(session.emulator)
                 syncServiceTerminalCount()
             } catch (t: Throwable) {
                 t.rethrowIfCancellation()
                 Log.w(TAG, "创建终端标签失败", t)
                 lastError = t.message ?: t::class.java.simpleName
             } finally {
+                if (!tabRegistered) {
+                    runCatching { session?.close() }
+                    val orphanHandle = prorootHandle
+                    if (orphanHandle != null) {
+                        Thread({ runCatching { orphanHandle.deleteConfig() } }, "pi-term-fail-clean").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    }
+                }
                 spawning = false
+            }
+        }
+    }
+
+    private fun observeSession(tab: Tab): Job = scope.launch {
+        launch {
+            tab.session.title.collect { raw ->
+                if (!raw.isNullOrBlank()) {
+                    tab.title = formatTabTitle(raw, tab.title)
+                }
+            }
+        }
+        launch {
+            tab.session.workingDirectory.collect { dir ->
+                if (!dir.isNullOrBlank() && tab.session.title.value.isNullOrBlank()) {
+                    tab.title = formatTabTitle(dir, tab.title)
+                }
+            }
+        }
+        launch {
+            tab.session.exitStatus.collect { code ->
+                if (code != null) {
+                    tab.running = false
+                    tab.exitCode = code
+                    syncServiceTerminalCount()
+                }
             }
         }
     }
@@ -306,26 +371,27 @@ object PiTerminalManager {
         app.pi.service.PiEngineService.reportTerminalSessions(runningCount)
     }
 
-    fun pasteToActive(context: Context) {
+    fun pasteToActive(context: Context, view: GhosttyTerminalView? = null) {
+        val targetView = view ?: attachedViewRef?.get()
+        if (targetView != null && targetView.session === activeTab?.session) {
+            targetView.pasteFromClipboard()
+            return
+        }
         val tab = activeTab ?: return
+        if (!tab.running) return
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val text = runCatching {
             clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
         }.getOrDefault("")
         if (text.isEmpty()) return
-        val emulator = tab.session.emulator
-        if (emulator != null) {
-            emulator.paste(text)
-        } else {
-            tab.session.write(text)
-        }
+        tab.transport.sendInput(text.toByteArray(Charsets.UTF_8))
     }
 
     fun copyVisibleScreen(context: Context) {
-        val emulator = activeTab?.session?.emulator ?: return
-        val text = runCatching {
-            emulator.getSelectedText(0, 0, (emulator.mColumns - 1).coerceAtLeast(0), (emulator.mRows - 1).coerceAtLeast(0))
-        }.getOrNull()?.trimEnd().orEmpty()
+        val text = runCatching { activeTab?.session?.screenText() }
+            .getOrNull()
+            ?.trimEnd()
+            .orEmpty()
         if (text.isEmpty()) {
             showToast(tr("当前屏幕没有可复制的内容", "Nothing on screen to copy"))
             return
@@ -337,37 +403,23 @@ object PiTerminalManager {
 
     fun clearActiveScreen() {
         val tab = activeTab ?: return
-        tab.session.reset()
-        tab.session.write("\u000c") // Ctrl+L 让 shell 重绘提示符
-        attachedViewRef?.get()?.onScreenUpdated()
+        // Clear scrollback (ED 3), clear visible screen (ED 2), and move cursor home (CUP).
+        tab.session.feedOutput(CLEAR_SCREEN_SEQ)
+        if (tab.running) {
+            // Ctrl+L asks interactive shells (bash/zsh) to redraw their prompt cleanly.
+            tab.transport.sendInput(CTRL_L_BYTES)
+        }
     }
 
     private fun terminateSession(tab: Tab) {
-        val pid = tab.session.pid
         tab.running = false
+        tab.observerJob?.cancel()
+        tab.observerJob = null
         syncServiceTerminalCount()
-        runCatching { tab.session.finishIfRunning() }
-        // libtermux.so 的 createSubprocess 已调用 setsid()，所以 pid 同时是整个子进程组的 pgid；
-        // 向 -pid 补发 SIGHUP/SIGKILL 确保 proot / proroot / tawcroot 及其子进程树干净退出、不留孤儿。
-        if (pid > 0) {
-            val handle = tab.prorootHandle
-            Thread({
-                runCatching { Os.kill(-pid, OsConstants.SIGHUP) }
-                runCatching { Thread.sleep(120) }
-                runCatching { Os.kill(-pid, OsConstants.SIGKILL) }
-                runCatching { handle?.deleteConfig() }
-            }, "pi-term-reap-$pid").apply {
-                isDaemon = true
-                start()
-            }
-        } else {
-            tab.prorootHandle?.let { h ->
-                Thread({ runCatching { h.deleteConfig() } }, "pi-term-cfg-clean").apply {
-                    isDaemon = true
-                    start()
-                }
-            }
-        }
+        // GhosttyTerminalSession.close() closes its Transport (which cancels I/O,
+        // signals -pid SIGHUP/SIGKILL, and deletes proroot temp config) and destroys
+        // the native Ghostty terminal instance on the main thread.
+        runCatching { tab.session.close() }
     }
 
     private fun shortDirLabel(guestCwd: String): String {
@@ -404,109 +456,6 @@ object PiTerminalManager {
     }
 
     private val USER_HOST_PREFIX = Regex("""^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\s*""")
-
-    private class TabSessionClient(
-        private val app: Context,
-        private val tabId: Int,
-    ) : TerminalSessionClient {
-
-        private fun tabOrNull(): Tab? = tabs.firstOrNull { it.id == tabId }
-
-        override fun onTextChanged(changedSession: TerminalSession) {
-            if (activeTabId == tabId) {
-                attachedViewRef?.get()?.onScreenUpdated()
-            }
-        }
-
-        override fun onTitleChanged(changedSession: TerminalSession) {
-            val raw = changedSession.title?.trim().orEmpty()
-            if (raw.isNotEmpty()) {
-                mainHandler.post {
-                    val tab = tabOrNull() ?: return@post
-                    tab.title = formatTabTitle(raw, tab.title)
-                }
-            }
-        }
-
-        override fun onSessionFinished(finishedSession: TerminalSession) {
-            val code = finishedSession.exitStatus
-            mainHandler.post {
-                val tab = tabOrNull()
-                if (tab != null) {
-                    tab.running = false
-                    tab.exitCode = code
-                    syncServiceTerminalCount()
-                    tab.prorootHandle?.let { h ->
-                        Thread({ runCatching { h.deleteConfig() } }, "pi-term-exit-clean").apply {
-                            isDaemon = true
-                            start()
-                        }
-                    }
-                }
-                if (activeTabId == tabId) {
-                    attachedViewRef?.get()?.onScreenUpdated()
-                }
-            }
-        }
-
-        override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {
-            if (text.isNullOrEmpty()) return
-            mainHandler.post {
-                val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                clipboard?.setPrimaryClip(ClipData.newPlainText("pi terminal", text))
-                showToast(tr("已复制到剪贴板", "Copied to clipboard"))
-            }
-        }
-
-        override fun onPasteTextFromClipboard(session: TerminalSession?) {
-            mainHandler.post { pasteToActive(app) }
-        }
-
-        override fun onBell(session: TerminalSession) {
-            // 静默无扰动（不震动骚扰）
-        }
-
-        override fun onColorsChanged(session: TerminalSession) {
-            mainHandler.post {
-                lastPalette?.applyTo(session.emulator)
-                if (activeTabId == tabId) {
-                    attachedViewRef?.get()?.onScreenUpdated()
-                }
-            }
-        }
-
-        override fun onTerminalCursorStateChange(state: Boolean) {
-            if (activeTabId == tabId) {
-                attachedViewRef?.get()?.setTerminalCursorBlinkerState(state, true)
-            }
-        }
-
-        override fun getTerminalCursorStyle(): Int = TerminalEmulator.DEFAULT_TERMINAL_CURSOR_STYLE
-
-        override fun logError(tag: String?, message: String?) {
-            Log.e(tag ?: TAG, message ?: "")
-        }
-
-        override fun logWarn(tag: String?, message: String?) {
-            Log.w(tag ?: TAG, message ?: "")
-        }
-
-        override fun logInfo(tag: String?, message: String?) {
-            Log.i(tag ?: TAG, message ?: "")
-        }
-
-        override fun logDebug(tag: String?, message: String?) {
-            Log.d(tag ?: TAG, message ?: "")
-        }
-
-        override fun logVerbose(tag: String?, message: String?) = Unit
-
-        override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {
-            Log.e(tag ?: TAG, message ?: "", e)
-        }
-
-        override fun logStackTrace(tag: String?, e: Exception?) {
-            Log.e(tag ?: TAG, "terminal exception", e)
-        }
-    }
+    private val CLEAR_SCREEN_SEQ = "[3J[2J[H".toByteArray(Charsets.UTF_8)
+    private val CTRL_L_BYTES = byteArrayOf(0x0c)
 }

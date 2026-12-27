@@ -1,17 +1,14 @@
 package app.pi.ui.terminal
 
-import android.content.Context
 import android.app.Activity
+import android.content.Context
 import android.content.ContextWrapper
-import android.view.View
-import android.view.ViewGroup
-import android.widget.FrameLayout
+import android.content.Intent
 import android.graphics.Typeface
-import android.util.Log
+import android.net.Uri
 import android.view.KeyEvent
-import android.view.MotionEvent
+import android.view.View
 import android.view.inputmethod.InputMethodManager
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -22,32 +19,45 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import app.pi.ui.components.PiIcons
-import app.pi.ui.components.PiSpinner
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -56,24 +66,31 @@ import app.pi.i18n.tr
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiEmptyState
 import app.pi.ui.components.PiHaptic
+import app.pi.ui.components.PiIcon
+import app.pi.ui.components.PiIconSize
+import app.pi.ui.components.PiIcons
 import app.pi.ui.components.PiIllustrationScene
+import app.pi.ui.components.PiSpinner
 import app.pi.ui.components.piClickable
 import app.pi.ui.components.piInteractiveSurface
 import app.pi.ui.components.piSurface
 import app.pi.ui.theme.PiMotion
 import app.pi.ui.theme.PiTheme
-import com.termux.terminal.KeyHandler
-import com.termux.terminal.TerminalSession
-import com.termux.view.TerminalView
-import com.termux.view.TerminalViewClient
-import kotlin.math.roundToInt
+import io.github.sagernet.libghostty.GhosttyExtraKeysState
+import io.github.sagernet.libghostty.GhosttySearchSession
+import io.github.sagernet.libghostty.GhosttyTerminalView
+import io.github.sagernet.libghostty.compose.GhosttyDialogs
+import io.github.sagernet.libghostty.compose.GhosttyProgressIndicator
+import io.github.sagernet.libghostty.compose.GhosttyTerminal
+import io.github.sagernet.libghostty.compose.rememberGhosttyTerminalState
 import kotlinx.coroutines.delay
 
 /**
- * 原生 60fps 终端核心画布 + 底部辅助键条：
- * - 直接承载 Termux 原生 `TerminalView`（硬件加速 Canvas + 完整中文 IME 组合 + 长按选字手柄 + 双指缩放）；
- * - `TerminalView` 尺寸变化（弹出软键盘、横竖屏、双指缩放字号）自动触发内核 `TIOCSWINSZ` + `SIGWINCH`，
- *   Shell / `vim` / `htop` / `pi` TUI 实时重排，字体永远保持清晰可读；
+ * 原生 GPU 加速终端核心画布 + 底部辅助键条：
+ * - 承载 Ghostty `libghostty-vt` + 原生 C++ OpenGL ES 渲染器（MIT），完整支持 TrueColor、
+ *   CJK 中文 IME 预编辑、长按选字放大镜、双指缩放、OSC 7/8/52/9;4 与滚动缓冲搜索；
+ * - 尺寸变化（弹出软键盘、横竖屏、双指缩放字号）由 Ghostty 内部完成 IME 动画防抖后下发内核
+ *   `TIOCSWINSZ` + `SIGWINCH`，Shell / `vim` / `htop` / `pi` TUI 实时重排不闪烁；
  * - 离开界面只解绑视图引用、**绝不杀死后台终端进程**。
  */
 @Composable
@@ -91,8 +108,11 @@ fun TerminalPane(
     val toastMessage = PiTerminalManager.toastMessage
     val toastEpoch = PiTerminalManager.toastEpoch
 
-    var ctrlState by remember { mutableStateOf(ModifierState.Off) }
-    var altState by remember { mutableStateOf(ModifierState.Off) }
+    val ghosttyState = rememberGhosttyTerminalState()
+    val ctrlSticky by ghosttyState.extraKeys.ctrl.collectAsState()
+    val altSticky by ghosttyState.extraKeys.alt.collectAsState()
+    val ctrlState = ModifierState.fromGhostty(ctrlSticky)
+    val altState = ModifierState.fromGhostty(altSticky)
 
     val codeFontRes = PiTheme.typography.codeFontResRegular()
     val typeface = remember(context, codeFontRes) {
@@ -106,6 +126,7 @@ fun TerminalPane(
             .getOrDefault(TerminalBarKey.defaultRows)
     }
 
+    val ghosttyTheme = remember(palette) { palette.toGhosttyTheme() }
     val latestPalette by rememberUpdatedState(palette)
 
     LaunchedEffect(palette) {
@@ -119,102 +140,41 @@ fun TerminalPane(
         }
     }
 
+    // Close search when switching tabs or when the last tab closes.
+    LaunchedEffect(activeTab?.id) {
+        if (viewHolder.searchOpen) {
+            viewHolder.searchOpen = false
+        }
+        ghosttyState.extraKeys.consumeModifiers()
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             PiTerminalManager.attachView(null, latestPalette)
             viewHolder.view = null
+            viewHolder.searchOpen = false
         }
     }
 
-    val viewClient = remember(context) {
-        object : TerminalViewClient {
-            private var scaleAccumulator = 1.0f
-
-            override fun onScale(scale: Float): Float {
-                if (!scale.isFinite() || scale <= 0f) return scaleAccumulator
-                scaleAccumulator = (scaleAccumulator * scale).coerceIn(0.5f, 2.0f)
-                if (scaleAccumulator < 0.88f || scaleAccumulator > 1.12f) {
-                    val isUp = scaleAccumulator > 1.0f
-                    val next = (PiTerminalManager.fontSizeSp + if (isUp) 1f else -1f)
-                        .coerceIn(TerminalPreferences.MIN_FONT_SP, TerminalPreferences.MAX_FONT_SP)
-                    if (next != PiTerminalManager.fontSizeSp) {
-                        PiTerminalManager.setFontSize(context, next, showToast = true)
-                    }
-                    scaleAccumulator = 1.0f
-                    return 1.0f
-                }
-                return scaleAccumulator
-            }
-
-            override fun onSingleTapUp(e: MotionEvent) {
-                val view = viewHolder.view ?: return
-                showSoftKeyboard(context, view)
-            }
-
-            override fun shouldBackButtonBeMappedToEscape(): Boolean = false
-            override fun shouldEnforceCharBasedInput(): Boolean = true
-            override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
-            override fun isTerminalViewSelected(): Boolean = true
-            override fun copyModeChanged(copyMode: Boolean) = Unit
-
-            override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean = false
-            override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean = false
-            override fun onLongPress(event: MotionEvent): Boolean = false
-
-            override fun readControlKey(): Boolean {
-                val active = ctrlState.isActive
-                if (ctrlState == ModifierState.Armed) ctrlState = ModifierState.Off
-                return active
-            }
-
-            override fun readAltKey(): Boolean {
-                val active = altState.isActive
-                if (altState == ModifierState.Armed) altState = ModifierState.Off
-                return active
-            }
-
-            override fun readShiftKey(): Boolean = false
-            override fun readFnKey(): Boolean = false
-
-            override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
-
-            override fun onEmulatorSet() {
-                PiTerminalManager.applyPalette(latestPalette)
-            }
-
-            override fun logError(tag: String?, message: String?) {
-                Log.e(tag ?: "PiTerminalView", message ?: "")
-            }
-
-            override fun logWarn(tag: String?, message: String?) {
-                Log.w(tag ?: "PiTerminalView", message ?: "")
-            }
-
-            override fun logInfo(tag: String?, message: String?) {
-                Log.i(tag ?: "PiTerminalView", message ?: "")
-            }
-
-            override fun logDebug(tag: String?, message: String?) {
-                Log.d(tag ?: "PiTerminalView", message ?: "")
-            }
-
-            override fun logVerbose(tag: String?, message: String?) = Unit
-
-            override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {
-                Log.e(tag ?: "PiTerminalView", message ?: "", e)
-            }
-
-            override fun logStackTrace(tag: String?, e: Exception?) {
-                Log.e(tag ?: "PiTerminalView", "view exception", e)
-            }
-        }
-    }
+    // Unsafe multi-line paste confirmation & OSC 52 clipboard read prompts.
+    GhosttyDialogs(state = ghosttyState)
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(palette.background),
     ) {
+        if (viewHolder.searchOpen && activeTab != null) {
+            TerminalSearchBar(
+                session = activeTab.session,
+                palette = palette,
+                onClose = {
+                    viewHolder.searchOpen = false
+                    viewHolder.view?.requestFocus()
+                },
+            )
+        }
+
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -222,71 +182,42 @@ fun TerminalPane(
                 .background(palette.background),
         ) {
             if (activeTab != null) {
-                val density = LocalDensity.current
-                val textSizePx = remember(fontSizeSp, density) {
-                    with(density) { fontSizeSp.sp.toPx() }.roundToInt().coerceAtLeast(12)
-                }
-                val bgArgb = palette.background.toArgb()
-                var lastBgArgb by remember { mutableIntStateOf(0) }
-                var lastAttachedSession by remember { mutableStateOf<TerminalSession?>(null) }
-                var lastAttachedPalette by remember { mutableStateOf<TerminalPalette?>(null) }
-
-                AndroidView(
+                GhosttyTerminal(
+                    session = activeTab.session,
+                    state = ghosttyState,
                     modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        PiTerminalHostFrame(ctx).apply {
-                            setBackgroundColor(bgArgb)
-                            lastBgArgb = bgArgb
-                            terminalView.apply {
-                                setBackgroundColor(bgArgb)
-                                isFocusable = true
-                                isFocusableInTouchMode = true
-                                setTerminalViewClient(viewClient)
-                                // 必须先 setTextSize 再 setTypeface（Termux TerminalView.setTypeface 依赖 mRenderer 非空）
-                                setTextSize(textSizePx)
-                                setTypeface(typeface)
-                                tag = Pair(textSizePx, codeFontRes)
-                                setTerminalCursorBlinkerRate(550)
-                                setTerminalCursorBlinkerState(true, true)
-                                this.keepScreenOn = keepScreenOn
-                                attachSession(activeTab.session)
-                                viewHolder.view = this
-                                lastAttachedSession = activeTab.session
-                                lastAttachedPalette = palette
-                                PiTerminalManager.attachView(this, palette)
-                                post { requestFocus() }
-                            }
-                        }
+                    theme = ghosttyTheme,
+                    darkColorScheme = palette.isDark,
+                    typeface = typeface,
+                    fontSizeSp = fontSizeSp,
+                    focusOnAttach = false,
+                    onFontSizeChanged = { nextSp ->
+                        PiTerminalManager.setFontSize(context, nextSp, showToast = true)
                     },
-                    update = { host ->
-                        val view = host.terminalView
-                        viewHolder.view = view
-                        if (lastBgArgb != bgArgb) {
-                            host.setBackgroundColor(bgArgb)
-                            view.setBackgroundColor(bgArgb)
-                            lastBgArgb = bgArgb
+                    onOpenUrl = { url ->
+                        openTerminalUrl(context, url)
+                    },
+                    configure = { view ->
+                        if (view.fontSizeRangeSp != FONT_SIZE_RANGE) {
+                            view.fontSizeRangeSp = FONT_SIZE_RANGE
                         }
                         if (view.keepScreenOn != keepScreenOn) {
                             view.keepScreenOn = keepScreenOn
                         }
-                        val sessionChanged = view.currentSession !== activeTab.session
-                        if (sessionChanged) {
-                            view.attachSession(activeTab.session)
+                        if (viewHolder.view !== view) {
+                            viewHolder.view = view
                         }
-                        val fontTag = Pair(textSizePx, codeFontRes)
-                        if (view.tag != fontTag) {
-                            view.setTextSize(textSizePx)
-                            view.setTypeface(typeface)
-                            view.tag = fontTag
-                        }
-                        // 仅在会话或主题真实变化时才重新绑定与刷新，避免吐司淡出 / Ctrl 切换 / 标题更新
-                        // 触发 Compose 重组后无谓调用 onScreenUpdated() 导致终端画面闪烁乱跳。
-                        if (sessionChanged || lastAttachedSession !== activeTab.session || lastAttachedPalette != palette) {
-                            lastAttachedSession = activeTab.session
-                            lastAttachedPalette = palette
-                            PiTerminalManager.attachView(view, palette)
-                        }
+                        PiTerminalManager.attachView(view, latestPalette)
                     },
+                )
+
+                // Subtle OSC 9;4 progress bar at the top edge when a command reports progress (0dp when idle).
+                GhosttyProgressIndicator(
+                    session = activeTab.session,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter),
                 )
             } else if (spawning) {
                 Column(
@@ -314,7 +245,7 @@ fun TerminalPane(
                 )
             }
 
-            // 悬浮轻提示胶囊（OSC 52 复制、缩放字号等反馈）
+            // 悬浮轻提示胶囊（OSC 通知、缩放字号、复制屏幕等反馈）
             androidx.compose.animation.AnimatedVisibility(
                 visible = toastMessage != null,
                 enter = fadeIn(),
@@ -363,43 +294,233 @@ fun TerminalPane(
             rows = keyBarRows,
             onModifierTap = { mod ->
                 when (mod) {
-                    StickyModifier.Ctrl -> ctrlState = if (ctrlState == ModifierState.Off) ModifierState.Armed else ModifierState.Off
-                    StickyModifier.Alt -> altState = if (altState == ModifierState.Off) ModifierState.Armed else ModifierState.Off
-                }
-            },
-            onModifierDoubleTap = { mod ->
-                when (mod) {
-                    StickyModifier.Ctrl -> ctrlState = if (ctrlState == ModifierState.Locked) ModifierState.Off else ModifierState.Locked
-                    StickyModifier.Alt -> altState = if (altState == ModifierState.Locked) ModifierState.Off else ModifierState.Locked
+                    StickyModifier.Ctrl -> ghosttyState.extraKeys.toggleCtrl()
+                    StickyModifier.Alt -> ghosttyState.extraKeys.toggleAlt()
                 }
             },
             onKey = { key ->
                 val view = viewHolder.view ?: return@TerminalKeyBar
-                val ctrlDown = ctrlState.isActive || (key.termuxKeyMod and KeyHandler.KEYMOD_CTRL) != 0
-                val altDown = altState.isActive || (key.termuxKeyMod and KeyHandler.KEYMOD_ALT) != 0
-                var mods = key.termuxKeyMod
-                if (ctrlDown) mods = mods or KeyHandler.KEYMOD_CTRL
-                if (altDown) mods = mods or KeyHandler.KEYMOD_ALT
-
-                val ch = key.character
-                if (ch != null) {
-                    view.inputCodePoint(ch.code, ctrlDown, altDown)
-                } else if (key.androidKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
-                    if (!view.handleKeyCode(key.androidKeyCode, mods)) {
-                        view.onKeyDown(key.androidKeyCode, KeyEvent(KeyEvent.ACTION_DOWN, key.androidKeyCode))
-                    }
-                }
-
-                if (ctrlState == ModifierState.Armed) ctrlState = ModifierState.Off
-                if (altState == ModifierState.Armed) altState = ModifierState.Off
+                val session = view.session ?: return@TerminalKeyBar
+                if (session.isFinished) return@TerminalKeyBar
+                dispatchBarKey(view, ghosttyState.extraKeys, key)
             },
-            onPaste = { PiTerminalManager.pasteToActive(context) },
+            onPaste = { PiTerminalManager.pasteToActive(context, viewHolder.view) },
         )
     }
 }
 
+private val FONT_SIZE_RANGE = TerminalPreferences.MIN_FONT_SP..TerminalPreferences.MAX_FONT_SP
+
+private fun dispatchBarKey(
+    view: GhosttyTerminalView,
+    extraKeys: GhosttyExtraKeysState,
+    key: TerminalBarKey,
+) {
+    val ch = key.character
+    if (key.metaMod != 0) {
+        if ((key.metaMod and KeyEvent.META_CTRL_ON) != 0 &&
+            extraKeys.ctrl.value == GhosttyExtraKeysState.StickyState.INACTIVE
+        ) {
+            extraKeys.toggleCtrl()
+        }
+        if ((key.metaMod and KeyEvent.META_ALT_ON) != 0 &&
+            extraKeys.alt.value == GhosttyExtraKeysState.StickyState.INACTIVE
+        ) {
+            extraKeys.toggleAlt()
+        }
+    }
+    if (ch != null) {
+        view.sendText(ch.toString())
+    } else if (key.androidKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
+        view.sendKey(key.androidKeyCode)
+    }
+}
+
+private fun openTerminalUrl(context: Context, url: String) {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty()) return
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return
+    val scheme = uri.scheme?.lowercase()
+    if (scheme != "http" && scheme != "https") return
+    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }.onFailure {
+        PiTerminalManager.showToast(tr("未找到可打开链接的应用", "No app available to open link"))
+    }
+}
+
 class TerminalViewRef {
-    var view: TerminalView? = null
+    var view: GhosttyTerminalView? = null
+    var searchOpen by mutableStateOf(false)
+}
+
+@Composable
+private fun TerminalSearchBar(
+    session: io.github.sagernet.libghostty.GhosttyTerminalSession,
+    palette: TerminalPalette,
+    onClose: () -> Unit,
+) {
+    val fieldState = remember(session) { TextFieldState() }
+    var searchSession by remember(session) { mutableStateOf<GhosttySearchSession?>(null) }
+    val focusRequester = remember { FocusRequester() }
+
+    DisposableEffect(session) {
+        val opened = session.openSearch()
+        searchSession = opened
+        onDispose {
+            opened.close()
+            if (searchSession === opened) {
+                searchSession = null
+            }
+        }
+    }
+
+    LaunchedEffect(session) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    LaunchedEffect(fieldState, searchSession) {
+        val activeSearch = searchSession ?: return@LaunchedEffect
+        snapshotFlow { fieldState.text.toString() }.collect { needle ->
+            activeSearch.setNeedle(needle)
+        }
+    }
+
+    val query = fieldState.text.toString()
+    val searchState = searchSession?.state?.collectAsState()?.value
+    val countLabel = remember(query, searchState) {
+        if (query.isEmpty() || searchState == null) {
+            ""
+        } else if (searchState.totalMatches <= 0) {
+            "0/0"
+        } else {
+            val selected = (searchState.selectedIndex ?: 0) + 1
+            "$selected/${searchState.totalMatches}"
+        }
+    }
+
+    val hairline = palette.border
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.chromeBg)
+            .drawBehind {
+                drawLine(
+                    color = hairline,
+                    start = Offset(0f, size.height),
+                    end = Offset(size.width, size.height),
+                    strokeWidth = 0.5.dp.toPx(),
+                )
+            }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        PiIcon(
+            icon = PiIcons.Search,
+            size = PiIconSize.Inline,
+            tint = palette.foreground.copy(alpha = 0.6f),
+            contentDescription = null,
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .piSurface(
+                    depth = PiDepth.Flat,
+                    shape = RoundedCornerShape(7.dp),
+                    containerColor = palette.background.copy(alpha = 0.85f),
+                    borderColor = palette.border,
+                    borderWidth = 0.5.dp,
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            BasicTextField(
+                state = fieldState,
+                lineLimits = TextFieldLineLimits.SingleLine,
+                textStyle = TextStyle(
+                    color = palette.foreground,
+                    fontFamily = PiTheme.typography.codeFontFamily(),
+                    fontSize = 12.sp,
+                ),
+                cursorBrush = SolidColor(palette.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                onKeyboardAction = KeyboardActionHandler {
+                    searchSession?.selectNext()
+                },
+                decorator = TextFieldDecorator { inner ->
+                    if (fieldState.text.isEmpty()) {
+                        Text(
+                            text = tr("搜索终端输出…", "Find in terminal…"),
+                            color = palette.foreground.copy(alpha = 0.42f),
+                            fontFamily = PiTheme.typography.codeFontFamily(),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    inner()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
+            )
+        }
+        if (countLabel.isNotEmpty()) {
+            Text(
+                text = countLabel,
+                color = palette.foreground.copy(alpha = 0.65f),
+                fontFamily = PiTheme.typography.codeFontFamily(),
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
+        }
+        SearchBarIconButton(
+            icon = PiIcons.ChevronUp,
+            contentDescription = tr("上一个匹配", "Previous match"),
+            tint = palette.foreground.copy(alpha = 0.85f),
+            onClick = { searchSession?.selectPrevious() },
+        )
+        SearchBarIconButton(
+            icon = PiIcons.ChevronDown,
+            contentDescription = tr("下一个匹配", "Next match"),
+            tint = palette.foreground.copy(alpha = 0.85f),
+            onClick = { searchSession?.selectNext() },
+        )
+        SearchBarIconButton(
+            icon = PiIcons.Close,
+            contentDescription = tr("关闭搜索", "Close search"),
+            tint = palette.foreground.copy(alpha = 0.72f),
+            onClick = onClose,
+        )
+    }
+}
+
+@Composable
+private fun SearchBarIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    tint: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .piClickable(
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                pressedScale = PiMotion.pressScaleStrong,
+                haptic = PiHaptic.Tick,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        PiIcon(
+            icon = icon,
+            size = PiIconSize.Inline,
+            tint = tint,
+            contentDescription = contentDescription,
+        )
+    }
 }
 
 @Composable
@@ -467,7 +588,6 @@ private fun SmallBannerButton(
                 pressedScale = PiMotion.pressScale,
                 haptic = PiHaptic.Tick,
                 onClick = onClick,
-            
             )
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -507,7 +627,6 @@ private fun TerminalEmptyOrErrorState(
                         pressedScale = PiMotion.pressScale,
                         haptic = PiHaptic.Confirm,
                         onClick = onLaunch,
-                    
                     )
                     .padding(horizontal = 16.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -525,79 +644,6 @@ private fun TerminalEmptyOrErrorState(
     )
 }
 
-/**
- * 承载 Termux `final class TerminalView` 的防抖容器：
- * `WindowInsets.ime` 弹出/收起动画期间每帧都会改变容器高度，若每帧直接把新高度传给
- * `TerminalView`，会连发二三十次 `TIOCSWINSZ + SIGWINCH`，导致 Shell 提示符重复、TUI 乱跳。
- * 首次布局或宽度变化（横竖屏/分屏）立即提交尺寸；连续纯高度变化先保持已提交高度并做
- * 110ms 防抖合并，等键盘动画停稳后一次性重排 `TerminalView`。
- */
-private class PiTerminalHostFrame(context: Context) : FrameLayout(context) {
-    val terminalView = TerminalView(context, null)
-
-    private var committedWidth = 0
-    private var committedHeight = 0
-    private var latestHeight = 0
-    private var pendingCommit: Runnable? = null
-
-    init {
-        addView(
-            terminalView,
-            LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-        )
-    }
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = MeasureSpec.getSize(heightMeasureSpec)
-        setMeasuredDimension(w, h)
-        if (w <= 0 || h <= 0) return
-
-        val immediate = committedWidth <= 0 || committedHeight <= 0 || w != committedWidth
-        if (immediate) {
-            pendingCommit?.let { removeCallbacks(it) }
-            pendingCommit = null
-            committedWidth = w
-            committedHeight = h
-            latestHeight = h
-        } else if (h != committedHeight) {
-            latestHeight = h
-            pendingCommit?.let { removeCallbacks(it) }
-            val task = Runnable {
-                pendingCommit = null
-                if (isAttachedToWindow && latestHeight > 0 && committedHeight != latestHeight) {
-                    committedHeight = latestHeight
-                    requestLayout()
-                }
-            }
-            pendingCommit = task
-            postDelayed(task, 110L)
-        } else {
-            // 回弹回已提交高度时取消待定重排
-            pendingCommit?.let { removeCallbacks(it) }
-            pendingCommit = null
-            latestHeight = h
-        }
-
-        terminalView.measure(
-            MeasureSpec.makeMeasureSpec(committedWidth, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(committedHeight, MeasureSpec.EXACTLY),
-        )
-    }
-
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        if (committedWidth > 0 && committedHeight > 0) {
-            terminalView.layout(0, 0, committedWidth, committedHeight)
-        }
-    }
-
-    override fun onDetachedFromWindow() {
-        pendingCommit?.let { removeCallbacks(it) }
-        pendingCommit = null
-        super.onDetachedFromWindow()
-    }
-}
-
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -610,17 +656,15 @@ internal fun isSoftKeyboardVisible(view: View?): Boolean {
         ?.isVisible(WindowInsetsCompat.Type.ime()) == true
 }
 
-internal fun showSoftKeyboard(context: Context, view: TerminalView) {
-    view.requestFocus()
+internal fun showSoftKeyboard(context: Context, view: GhosttyTerminalView) {
+    view.showIme()
     val window = context.findActivity()?.window
     if (window != null) {
         WindowInsetsControllerCompat(window, view).show(WindowInsetsCompat.Type.ime())
     }
-    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-    imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
 }
 
-internal fun hideSoftKeyboard(context: Context, view: TerminalView?) {
+internal fun hideSoftKeyboard(context: Context, view: GhosttyTerminalView?) {
     val activity = context.findActivity()
     val target = view ?: activity?.currentFocus ?: activity?.window?.decorView ?: return
     target.clearFocus()
@@ -632,7 +676,7 @@ internal fun hideSoftKeyboard(context: Context, view: TerminalView?) {
     imm?.hideSoftInputFromWindow(target.windowToken, 0)
 }
 
-internal fun toggleSoftKeyboard(context: Context, view: TerminalView?, fromMenu: Boolean = false) {
+internal fun toggleSoftKeyboard(context: Context, view: GhosttyTerminalView?, fromMenu: Boolean = false) {
     val target = view ?: return
     val visibleNow = isSoftKeyboardVisible(target)
     val runToggle = Runnable {

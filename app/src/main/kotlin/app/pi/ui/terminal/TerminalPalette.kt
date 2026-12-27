@@ -4,9 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import app.pi.ui.theme.PiContrast
 import app.pi.ui.theme.PiPalette
-import com.termux.terminal.TerminalColors
-import com.termux.terminal.TerminalEmulator
-import com.termux.terminal.TextStyle
+import io.github.sagernet.libghostty.GhosttyTheme
 import kotlin.math.pow
 
 /**
@@ -45,23 +43,21 @@ data class TerminalPalette(
     val border: Color
         get() = foreground.copy(alpha = if (isDark) 0.12f else 0.14f)
 
-    /** 把前景色、背景色、光标色与 16 色 ANSI 表同步到 Termux 引擎与当前会话。 */
-    fun applyTo(emulator: TerminalEmulator?) {
-        val fg = foreground.toArgb()
-        val bg = background.toArgb()
-        val cur = cursor.toArgb()
-
-        val defaults = TerminalColors.COLOR_SCHEME.mDefaultColors
-        for (i in 0 until 16) defaults[i] = ansi16[i]
-        defaults[TextStyle.COLOR_INDEX_FOREGROUND] = fg
-        defaults[TextStyle.COLOR_INDEX_BACKGROUND] = bg
-        defaults[TextStyle.COLOR_INDEX_CURSOR] = cur
-
-        val current = emulator?.mColors?.mCurrentColors ?: return
-        for (i in 0 until 16) current[i] = ansi16[i]
-        current[TextStyle.COLOR_INDEX_FOREGROUND] = fg
-        current[TextStyle.COLOR_INDEX_BACKGROUND] = bg
-        current[TextStyle.COLOR_INDEX_CURSOR] = cur
+    /** 转换为 Ghostty 主题（前 16 色使用 Pi 语义 ANSI 表，16..255 保持标准 xterm-256 调色板）。 */
+    fun toGhosttyTheme(): GhosttyTheme {
+        // Ghostty forces opaque alpha on theme colors, so pre-composite selection tint onto background.
+        val selectionBg = PiContrast.mixOklab(background, accent, if (isDark) 0.32f else 0.24f)
+        val palette256 = List(256) { index ->
+            if (index < ansi16.size) ansi16[index] else null
+        }
+        return GhosttyTheme(
+            foreground = foreground.toArgb(),
+            background = background.toArgb(),
+            cursorColor = cursor.toArgb(),
+            selectionBackground = selectionBg.toArgb(),
+            selectionForeground = foreground.toArgb(),
+            palette = palette256,
+        )
     }
 
     override fun equals(other: Any?): Boolean {

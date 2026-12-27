@@ -1367,7 +1367,8 @@ COMPONENTS: list[tuple[str, str, str, str, str]] = [
     ),
     ("Kotlin 标准库与 kotlinx 库（coroutines、serialization-json）", "见版本目录", "Apache-2.0", "编译进 App 代码", "https://github.com/Kotlin"),
     ("Shizuku API", "13.1.5", "MIT", "编译进 App 代码", "https://github.com/RikkaApps/Shizuku-API"),
-    ("Termux Terminal（terminal-emulator 与 terminal-view）", "v0.118.1", "GPL-3.0", "编译进 App 代码", "https://github.com/termux/termux-app"),
+    ("libghostty-android（libghostty-android 与 libghostty-android-compose）", "0.1.0-alpha03", "MIT", "编译进 App 代码", "https://github.com/SagerNet/libghostty-android"),
+    ("Ghostty libghostty-vt（终端仿真核心，随 libghostty-android 打包）", "1.x", "MIT", "编译进 App 代码", "https://github.com/ghostty-org/ghostty"),
     ("org.jetbrains:markdown", "0.7.9", "Apache-2.0", "编译进 App 代码", "https://github.com/JetBrains/markdown"),
     # Rich rendering (Phase 2–5). AndroidSVG draws the Mermaid/MathJax SVG, jsoup parses the
     # safe HTML subset, SnakeYAML parses the YAML fences, and the two JS engines ship inside

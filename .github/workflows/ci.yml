@@ -136,10 +136,12 @@ jobs:
           ls -d "$SDK"/ndk/* || { echo "::error::still no NDK under $SDK/ndk"; exit 1; }
       - name: Build libtawcroot.so from the pinned tag
         run: bash tools/build-tawcroot.sh "$RUNNER_TEMP/tawcroot-out"
+      - name: Build libpipty.so (POSIX PTY JNI bridge)
+        run: bash tools/build-pipty.sh "$RUNNER_TEMP/tawcroot-out"
       - uses: actions/upload-artifact@v4
         with:
           name: libtawcroot
-          path: ${{ runner.temp }}/tawcroot-out/libtawcroot.so
+          path: ${{ runner.temp }}/tawcroot-out/*.so
 
   apk:
     name: APK (${{ matrix.variant }})
@@ -159,10 +161,10 @@ jobs:
         with:
           name: libtawcroot
           path: app/src/main/jniLibs/arm64-v8a
-      - name: Assert the runtime binary is in the APK inputs
+      - name: Assert the native runtime binaries are in the APK inputs
         run: |
-          ls -l app/src/main/jniLibs/arm64-v8a/libtawcroot.so
-          file app/src/main/jniLibs/arm64-v8a/libtawcroot.so
+          ls -l app/src/main/jniLibs/arm64-v8a/libtawcroot.so app/src/main/jniLibs/arm64-v8a/libpipty.so
+          file app/src/main/jniLibs/arm64-v8a/libtawcroot.so app/src/main/jniLibs/arm64-v8a/libpipty.so
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -260,6 +262,18 @@ jobs:
           apk_bytes="$(stat -c %s "$apk")"
           if ! unzip -l "$apk" | grep -qE 'lib/arm64-v8a/libtawcroot\.so'; then
             echo "::error::$apk has no lib/arm64-v8a/libtawcroot.so"
+            exit 1
+          fi
+          if ! unzip -l "$apk" | grep -qE 'lib/arm64-v8a/libpipty\.so'; then
+            echo "::error::$apk has no lib/arm64-v8a/libpipty.so"
+            exit 1
+          fi
+          if ! unzip -l "$apk" | grep -qE 'lib/arm64-v8a/libghostty_android\.so'; then
+            echo "::error::$apk has no lib/arm64-v8a/libghostty_android.so"
+            exit 1
+          fi
+          if unzip -l "$apk" | grep -qE 'libtermux\.so'; then
+            echo "::error::$apk still contains GPL libtermux.so"
             exit 1
           fi
           staged=app/src/main/assets/runtime

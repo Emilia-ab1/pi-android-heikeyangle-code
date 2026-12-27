@@ -351,10 +351,10 @@ dependencies {
     implementation(libs.jsoup)
     implementation(libs.snakeyaml)
 
-    // Native terminal engine (Termux terminal-emulator + terminal-view): real kernel
-    // forkpty / TIOCSWINSZ / SIGWINCH via libtermux.so + 60fps native Canvas renderer.
-    implementation(libs.termux.terminal.emulator)
-    implementation(libs.termux.terminal.view)
+    // Native terminal engine (Ghostty libghostty-vt + OpenGL ES renderer, MIT),
+    // paired with Pi's self-contained POSIX PTY JNI bridge (libpipty.so).
+    implementation(libs.libghostty.android)
+    implementation(libs.libghostty.android.compose)
 
     // Native Android media editing, playback & inspection (Media3 1.11.1).
     implementation(libs.media3.transformer)

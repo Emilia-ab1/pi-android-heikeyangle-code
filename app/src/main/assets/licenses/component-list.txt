@@ -164,10 +164,15 @@
       许可证    MIT
       上游      https://github.com/RikkaApps/Shizuku-API
 
-  Termux Terminal（terminal-emulator 与 terminal-view）
-      版本      v0.118.1
-      许可证    GPL-3.0
-      上游      https://github.com/termux/termux-app
+  libghostty-android（libghostty-android 与 libghostty-android-compose）
+      版本      0.1.0-alpha03
+      许可证    MIT
+      上游      https://github.com/SagerNet/libghostty-android
+
+  Ghostty libghostty-vt（终端仿真核心，随 libghostty-android 打包）
+      版本      1.x
+      许可证    MIT
+      上游      https://github.com/ghostty-org/ghostty
 
   org.jetbrains:markdown
       版本      0.7.9

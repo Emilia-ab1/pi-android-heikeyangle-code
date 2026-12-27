@@ -1,6 +1,5 @@
 package app.pi.ui.terminal
 
-import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -17,7 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,7 +33,7 @@ import androidx.compose.ui.unit.sp
 import app.pi.ui.components.PiDepth
 import app.pi.ui.components.PiTactile
 import app.pi.ui.components.piSurface
-import com.termux.terminal.KeyHandler
+import io.github.sagernet.libghostty.GhosttyExtraKeysState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -49,13 +47,21 @@ enum class ModifierState {
     ;
 
     val isActive: Boolean get() = this != Off
+
+    companion object {
+        fun fromGhostty(state: GhosttyExtraKeysState.StickyState): ModifierState = when (state) {
+            GhosttyExtraKeysState.StickyState.INACTIVE -> Off
+            GhosttyExtraKeysState.StickyState.ARMED -> Armed
+            GhosttyExtraKeysState.StickyState.LOCKED -> Locked
+        }
+    }
 }
 
 enum class StickyModifier { Ctrl, Alt }
 
 /**
- * 终端辅助键描述。直接映射到 Android KeyEvent / Termux `KeyHandler` 修饰位，
- * 由原生 `TerminalView` 按当前 `DECCKM` / `modifyOtherKeys` 模式准确编码，绝不硬编码转义串。
+ * 终端辅助键描述。直接映射到 Android KeyEvent / 修饰位，
+ * 由原生 Ghostty 引擎按当前 `DECCKM` / Kitty 键盘协议 / `modifyOtherKeys` 模式准确编码，绝不硬编码转义串。
  */
 data class TerminalBarKey(
     val id: String,
@@ -65,7 +71,7 @@ data class TerminalBarKey(
     val longPressChar: Char? = null,
     val longPressLabel: String? = null,
     val sticky: StickyModifier? = null,
-    val termuxKeyMod: Int = 0,
+    val metaMod: Int = 0,
     val isPasteAction: Boolean = false,
 ) {
     fun asLongPress(): TerminalBarKey? = longPressChar?.let { ch ->
@@ -78,10 +84,10 @@ data class TerminalBarKey(
         val CTRL = TerminalBarKey("ctrl", "CTRL", sticky = StickyModifier.Ctrl)
         val ALT = TerminalBarKey("alt", "ALT", sticky = StickyModifier.Alt)
 
-        val UP = TerminalBarKey("up", "\u2191", androidKeyCode = KeyEvent.KEYCODE_DPAD_UP)
-        val DOWN = TerminalBarKey("down", "\u2193", androidKeyCode = KeyEvent.KEYCODE_DPAD_DOWN)
-        val LEFT = TerminalBarKey("left", "\u2190", androidKeyCode = KeyEvent.KEYCODE_DPAD_LEFT)
-        val RIGHT = TerminalBarKey("right", "\u2192", androidKeyCode = KeyEvent.KEYCODE_DPAD_RIGHT)
+        val UP = TerminalBarKey("up", "↑", androidKeyCode = KeyEvent.KEYCODE_DPAD_UP)
+        val DOWN = TerminalBarKey("down", "↓", androidKeyCode = KeyEvent.KEYCODE_DPAD_DOWN)
+        val LEFT = TerminalBarKey("left", "←", androidKeyCode = KeyEvent.KEYCODE_DPAD_LEFT)
+        val RIGHT = TerminalBarKey("right", "→", androidKeyCode = KeyEvent.KEYCODE_DPAD_RIGHT)
 
         val HOME = TerminalBarKey("home", "HOME", androidKeyCode = KeyEvent.KEYCODE_MOVE_HOME)
         val END = TerminalBarKey("end", "END", androidKeyCode = KeyEvent.KEYCODE_MOVE_END)
@@ -93,8 +99,8 @@ data class TerminalBarKey(
         val PIPE = TerminalBarKey("pipe", "|", character = '|')
         val TILDE = TerminalBarKey("tilde", "~", character = '~')
 
-        val CTRL_C = TerminalBarKey("ctrl_c", "^C", character = 'c', termuxKeyMod = KeyHandler.KEYMOD_CTRL)
-        val CTRL_D = TerminalBarKey("ctrl_d", "^D", character = 'd', termuxKeyMod = KeyHandler.KEYMOD_CTRL)
+        val CTRL_C = TerminalBarKey("ctrl_c", "^C", character = 'c', metaMod = KeyEvent.META_CTRL_ON)
+        val CTRL_D = TerminalBarKey("ctrl_d", "^D", character = 'd', metaMod = KeyEvent.META_CTRL_ON)
         val PASTE = TerminalBarKey("paste", "PASTE", isPasteAction = true)
 
         /** 官方 2×8 满宽均分布局：无需左右滑动，单手拇指覆盖全部高频键，长按支持 `|`, `\`, `~`, `` ` ``。 */
@@ -118,7 +124,7 @@ data class TerminalBarKey(
  * 紧贴软键盘上沿的终端辅助键条：
  * - 两行满宽自适应等分（无需横向滚动找 `^C` 或 `PASTE`）；
  * - 支持双功能键长按（`-`→`|`、`/`→`\`、`TAB`→`~`、`ESC`→`` ` ``），右上角显示微弱副标提示；
- * - `CTRL` / `ALT` 支持单击一次生效、双击锁定，配色跟随 Pi 主题强调色。
+ * - `CTRL` / `ALT` 与 Ghostty `GhosttyExtraKeysState` 共享单一状态源，单击一次生效、双击锁定。
  */
 @Composable
 fun TerminalKeyBar(
@@ -127,7 +133,6 @@ fun TerminalKeyBar(
     altState: ModifierState,
     onKey: (TerminalBarKey) -> Unit,
     onModifierTap: (StickyModifier) -> Unit,
-    onModifierDoubleTap: (StickyModifier) -> Unit,
     onPaste: () -> Unit,
     modifier: Modifier = Modifier,
     rows: List<List<TerminalBarKey>> = TerminalBarKey.defaultRows,
@@ -172,11 +177,6 @@ fun TerminalKeyBar(
                                 else -> onKey(key)
                             }
                         },
-                        onDoubleTap = if (key.sticky != null) {
-                            { onModifierDoubleTap(key.sticky) }
-                        } else {
-                            null
-                        },
                         onLongPress = key.asLongPress()?.let { alt -> { onKey(alt) } },
                     )
                 }
@@ -186,7 +186,6 @@ fun TerminalKeyBar(
 }
 
 private val REPEATABLE_ARROW_IDS = setOf("up", "down", "left", "right")
-private const val STICKY_DOUBLE_TAP_WINDOW_MS = 320L
 private const val LONG_PRESS_THRESHOLD_MS = 400L
 private const val ARROW_REPEAT_INITIAL_MS = 320L
 private const val ARROW_REPEAT_INTERVAL_MS = 55L
@@ -198,17 +197,13 @@ private fun ExtraKeyCap(
     modifierState: ModifierState,
     modifier: Modifier = Modifier,
     onTap: () -> Unit,
-    onDoubleTap: (() -> Unit)?,
     onLongPress: (() -> Unit)?,
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val currentOnTap by rememberUpdatedState(onTap)
-    val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
     val currentOnLongPress by rememberUpdatedState(onLongPress)
-    val currentModState by rememberUpdatedState(modifierState)
     var pressed by remember { mutableStateOf(false) }
-    var lastStickyTapMs by remember(key.id) { mutableLongStateOf(0L) }
     val isArrow = key.id in REPEATABLE_ARROW_IDS
 
     val shape = RoundedCornerShape(7.dp)
@@ -276,23 +271,8 @@ private fun ExtraKeyCap(
                     pressed = false
 
                     if (up != null && !secondaryFired && !isArrow) {
-                        val doubleTapHandler = currentOnDoubleTap
-                        if (doubleTapHandler != null) {
-                            // Zero-lag sticky modifier: first tap arms immediately; second tap within 320ms locks.
-                            val now = SystemClock.uptimeMillis()
-                            if (currentModState == ModifierState.Armed && now - lastStickyTapMs <= STICKY_DOUBLE_TAP_WINDOW_MS) {
-                                lastStickyTapMs = 0L
-                                PiTactile.longPress(view)
-                                doubleTapHandler()
-                            } else {
-                                lastStickyTapMs = now
-                                PiTactile.tick(view)
-                                currentOnTap()
-                            }
-                        } else {
-                            PiTactile.tick(view)
-                            currentOnTap()
-                        }
+                        PiTactile.tick(view)
+                        currentOnTap()
                     }
                 }
             },

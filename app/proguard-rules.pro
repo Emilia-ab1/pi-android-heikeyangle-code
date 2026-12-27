@@ -48,11 +48,18 @@
     @androidx.annotation.Keep *;
 }
 
-# Termux native terminal-emulator JNI (libtermux.so) & terminal-view
--keep class com.termux.terminal.** { *; }
--keep class com.termux.view.** { *; }
--dontwarn com.termux.terminal.**
--dontwarn com.termux.view.**
+# Pi POSIX PTY JNI bridge (libpipty.so) & Ghostty terminal engine (libghostty_android.so)
+-keep class app.pi.runtime.PiPtyNative { *; }
+-keepclasseswithmembers,includedescriptorclasses class io.github.sagernet.libghostty.** {
+    native <methods>;
+}
+-keepclasseswithmembers class io.github.sagernet.libghostty.** {
+    *** onNative*(...);
+}
+-keep class io.github.sagernet.libghostty.SelectionRange {
+    <init>(int, int, int, int);
+}
+-dontwarn io.github.sagernet.libghostty.**
 
 # Shizuku Binder / AIDL / ContentProvider / UserService
 -keep class app.pi.bridge.DeviceShizukuUserService {

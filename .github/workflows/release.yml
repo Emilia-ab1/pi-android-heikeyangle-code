@@ -41,10 +41,12 @@ jobs:
           ls -d "$SDK"/ndk/* || { echo "::error::still no NDK under $SDK/ndk"; exit 1; }
       - name: Build libtawcroot.so from the pinned tag
         run: bash tools/build-tawcroot.sh "$RUNNER_TEMP/tawcroot-out"
+      - name: Build libpipty.so (POSIX PTY JNI bridge)
+        run: bash tools/build-pipty.sh "$RUNNER_TEMP/tawcroot-out"
       - uses: actions/upload-artifact@v4
         with:
           name: libtawcroot
-          path: ${{ runner.temp }}/tawcroot-out/libtawcroot.so
+          path: ${{ runner.temp }}/tawcroot-out/*.so
 
   apk:
     name: Release APK (${{ matrix.variant }})
@@ -120,6 +122,9 @@ jobs:
             grep -qi "$expected" /tmp/apksigner.txt || { echo "::error::$apk not signed with sideload key"; exit 1; }
           fi
           unzip -l "$apk" | grep -qE 'lib/arm64-v8a/libtawcroot\.so' || { echo "::error::missing libtawcroot.so"; exit 1; }
+          unzip -l "$apk" | grep -qE 'lib/arm64-v8a/libpipty\.so' || { echo "::error::missing libpipty.so"; exit 1; }
+          unzip -l "$apk" | grep -qE 'lib/arm64-v8a/libghostty_android\.so' || { echo "::error::missing libghostty_android.so"; exit 1; }
+          if unzip -l "$apk" | grep -qE 'libtermux\.so'; then echo "::error::unexpected GPL libtermux.so"; exit 1; fi
           rev="$(unzip -p "$apk" assets/runtime-revision.txt 2>/dev/null | tr -d '[:space:]' || true)"
           [ "${#rev}" -eq 16 ] || { echo "::error::invalid runtime-revision.txt: '$rev'"; exit 1; }
       - name: Stage versioned release APK

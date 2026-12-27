@@ -8,7 +8,7 @@ import java.io.File
 
 /**
  * Builds direct kernel-PTY launch plans for Pi's built-in Ubuntu terminal
- * (`com.termux.terminal.TerminalSession` / `libtermux.so` `forkpty` + live
+ * (`GhosttyTerminalSession` / `libpipty.so` `forkpty` + live
  * `TIOCSWINSZ` / `SIGWINCH` resizing).
  *
  * The terminal runs inside the exact same Ubuntu rootfs, `~/.pi/agent` directory,
@@ -19,10 +19,10 @@ import java.io.File
 object PtyLauncher {
 
     /**
-     * Real kernel PTY launch plan for Termux `TerminalSession` (`libtermux.so` `forkpty` +
+     * Real kernel PTY launch plan for Termux `TerminalSession` (`libpipty.so` `forkpty` +
      * `TIOCSWINSZ` / `SIGWINCH`).
      *
-     * `tawcroot`'s `-s` flag is intentionally omitted because `libtermux.so`'s `createSubprocess`
+     * `tawcroot`'s `-s` flag is intentionally omitted because `libpipty.so`'s `createSubprocess`
      * already runs `setsid()` + `ioctl(pts, TIOCSCTTY, 0)` before `execvp`, so a second `setsid()`
      * would detach the shell from its controlling PTY.
      */
@@ -94,7 +94,7 @@ object PtyLauncher {
             put("PI_ANDROID_BRIDGE_FILE", "/root/.pi/device-bridge.json")
             put("NODE_COMPILE_CACHE", "/tmp/pi-node-compile-cache")
             put("PI_TUI_ESC_TIMEOUT", "150")
-            put("PI_HYPERLINKS", "0")
+            put("PI_HYPERLINKS", "1")
             put("PI_IMAGE_PROTOCOL", "none")
             put("PI_SKIP_VERSION_CHECK", "1")
         }
@@ -109,7 +109,7 @@ object PtyLauncher {
             allowProroot = allowProroot,
         )
 
-        // Strip `-s` from tawcroot's argv because libtermux.so's createSubprocess already called
+        // Strip `-s` from tawcroot's argv because libpipty.so's createSubprocess already called
         // setsid() + TIOCSCTTY on /dev/pts/N before execvp.
         val finalArgv = if (plan.engine == GuestEngine.Tawcroot) {
             val sep = plan.argv.indexOf("--")
@@ -168,7 +168,7 @@ object PtyLauncher {
                 "PI_ANDROID_BRIDGE_FILE" to termux.canonicalBridgeFilePath(),
                 "NODE_COMPILE_CACHE" to "${termux.canonicalPrefixPath()}/tmp/pi-node-compile-cache",
                 "PI_TUI_ESC_TIMEOUT" to "150",
-                "PI_HYPERLINKS" to "0",
+                "PI_HYPERLINKS" to "1",
                 "PI_IMAGE_PROTOCOL" to "none",
                 "PI_SKIP_VERSION_CHECK" to "1",
             ),

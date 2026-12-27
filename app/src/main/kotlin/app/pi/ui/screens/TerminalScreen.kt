@@ -81,7 +81,7 @@ import app.pi.ui.theme.PiTheme
  * Pi 官方风格全屏多标签终端页：
  * - 紧凑 48dp 顶栏（左侧返回按钮仅最小化、绝不杀死后台终端；中间可横滑多标签胶囊 + 实时运行状态点；
  *   右侧 `+` 新建标签与 `⋮` 终端菜单：字号调节、粘贴、复制屏幕、清屏、重启、键盘开关、常亮）；
- * - 中间全屏承载 Termux 原生 60fps `TerminalView` + JetBrains Mono；
+ * - 中间全屏承载 Ghostty 原生 GPU 加速 `GhosttyTerminalView` + JetBrains Mono；
  * - 底部紧贴软键盘的 2×8 满宽触感辅助键条。
  */
 @Composable
@@ -284,10 +284,24 @@ private fun TerminalTabHeader(
                     onDismiss = { menuOpen = false },
                     placement = PiMenuPlacement.Below,
                     items = buildList {
+                        if (activeTab != null) {
+                            add(
+                                PiMenuItem(
+                                    if (viewHolder.searchOpen) {
+                                        tr("关闭搜索", "Close search")
+                                    } else {
+                                        tr("搜索输出", "Find in terminal")
+                                    },
+                                ) {
+                                    menuOpen = false
+                                    viewHolder.searchOpen = !viewHolder.searchOpen
+                                },
+                            )
+                        }
                         add(
                             PiMenuItem(tr("粘贴剪贴板", "Paste clipboard")) {
                                 menuOpen = false
-                                PiTerminalManager.pasteToActive(context)
+                                PiTerminalManager.pasteToActive(context, viewHolder.view)
                             },
                         )
                         add(
