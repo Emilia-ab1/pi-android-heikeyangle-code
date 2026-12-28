@@ -145,6 +145,45 @@ object StudioMedia3Effects {
 
     // --------------------------------------------------- Helpers ----
 
+    private const val LUT_CUBE_CACHE_MAX = 8
+
+    private data class FileStamp(val path: String, val size: Long, val lastModified: Long)
+
+    private const val OVERLAY_IMAGE_CACHE_MAX = 8
+    private const val OVERLAY_IMAGE_CACHE_MAX_BYTES = 48L * 1024L * 1024L
+
+    private val lutCubeCacheLock = Any()
+    private val lutCubeCache = object : LinkedHashMap<FileStamp, Array<Array<IntArray>>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FileStamp, Array<Array<IntArray>>>?): Boolean =
+            size > LUT_CUBE_CACHE_MAX
+    }
+    private val overlayImageCache = object : LinkedHashMap<FileStamp, Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FileStamp, Bitmap>?): Boolean =
+            size > OVERLAY_IMAGE_CACHE_MAX
+    }
+
+    private fun trimOverlayImageCacheLocked() {
+        var totalBytes = 0L
+        for (b in overlayImageCache.values) {
+            if (!b.isRecycled) totalBytes += b.allocationByteCount.toLong()
+        }
+        val it = overlayImageCache.entries.iterator()
+        while (totalBytes > OVERLAY_IMAGE_CACHE_MAX_BYTES && it.hasNext()) {
+            val e = it.next()
+            val b = e.value
+            if (!b.isRecycled) totalBytes -= b.allocationByteCount.toLong()
+            it.remove()
+        }
+    }
+
+    /** Clears parsed immutable LUT cubes and decoded overlay bitmaps (never recycles in-flight bitmaps). */
+    internal fun clearCaches() {
+        synchronized(lutCubeCacheLock) {
+            lutCubeCache.clear()
+            overlayImageCache.clear()
+        }
+    }
+
     private fun MutableList<StudioTimelineIr.LintIssue>.err(rule: String, message: String) {
         add(StudioTimelineIr.LintIssue(severity = "error", rule = rule, message = message))
     }
@@ -557,16 +596,47 @@ object StudioMedia3Effects {
         if (spec.type == "image") {
             val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, spec.path)
             val sourceSpec = uri.path?.takeIf { uri.scheme == "file" && !uri.path.isNullOrBlank() } ?: uri.toString()
-            val bmp = runCatching {
-                MediaPathResolver.decodeBitmap(
-                    context = context,
-                    rawSource = sourceSpec,
-                    maxSide = 4096,
-                    allowHardware = false,
+            val stamp = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                val f = File(requireNotNull(uri.path))
+                if (f.isFile) FileStamp(f.absolutePath, f.length(), f.lastModified()) else null
+            } else {
+                null
+            }
+            val bmp = if (stamp != null) {
+                val cached = synchronized(lutCubeCacheLock) { overlayImageCache[stamp] }
+                if (cached != null && !cached.isRecycled) {
+                    cached
+                } else {
+                    val decoded = runCatching {
+                        MediaPathResolver.decodeBitmap(
+                            context = context,
+                            rawSource = sourceSpec,
+                            maxSide = 4096,
+                            allowHardware = false,
+                        )
+                    }.getOrNull() ?: throw DeviceActionException(
+                        DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码叠加图片：${spec.path}"),
+                    )
+                    synchronized(lutCubeCacheLock) {
+                        if (decoded.allocationByteCount.toLong() <= OVERLAY_IMAGE_CACHE_MAX_BYTES) {
+                            overlayImageCache[stamp] = decoded
+                            trimOverlayImageCacheLocked()
+                        }
+                    }
+                    decoded
+                }
+            } else {
+                runCatching {
+                    MediaPathResolver.decodeBitmap(
+                        context = context,
+                        rawSource = sourceSpec,
+                        maxSide = 4096,
+                        allowHardware = false,
+                    )
+                }.getOrNull() ?: throw DeviceActionException(
+                    DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码叠加图片：${spec.path}"),
                 )
-            }.getOrNull() ?: throw DeviceActionException(
-                DeviceDenial(DeviceDenial.BAD_REQUEST, "无法解码叠加图片：${spec.path}"),
-            )
+            }
             return BitmapOverlay.createStaticBitmapOverlay(bmp, settings)
         }
         val span = SpannableString(spec.text)
@@ -583,13 +653,23 @@ object StudioMedia3Effects {
     private fun buildSingleColorLut(context: Context, path: String, baseDir: File?): GlEffect {
         val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, path)
         if (path.lowercase(Locale.US).endsWith(".cube")) {
-            val text = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                File(requireNotNull(uri.path)).readText(Charsets.UTF_8)
+            val cube = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                val file = File(requireNotNull(uri.path))
+                val stamp = FileStamp(file.absolutePath, file.length(), file.lastModified())
+                val cached = synchronized(lutCubeCacheLock) { lutCubeCache[stamp] }
+                if (cached != null) {
+                    cached
+                } else {
+                    val parsed = parseAdobeCubeLut(file.readText(Charsets.UTF_8))
+                    synchronized(lutCubeCacheLock) { lutCubeCache[stamp] = parsed }
+                    parsed
+                }
             } else {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: throw DeviceActionException(DeviceDenial(DeviceDenial.NOT_FOUND, "无法读取 3D LUT 文件：$path"))
+                parseAdobeCubeLut(text)
             }
-            return SingleColorLut.createFromCube(parseAdobeCubeLut(text))
+            return SingleColorLut.createFromCube(cube)
         }
         val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
         val bmp = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {

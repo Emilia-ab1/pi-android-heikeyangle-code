@@ -142,7 +142,7 @@ pimedia add caption-highlight         # install a specific one
 | Lava texture              | `caption-texture`            | Bold, dramatic               |
 | Weight shift              | `caption-weight-shift`       | Elegant, typographic         |
 
-Related: `caption-blend-difference` (tagged `text` / `blend-mode`, not `caption-style`, so it won't appear under the filter above) auto-inverts text against any background via `mix-blend-mode: difference` — useful when the background is busy or unpredictable.
+Related: `caption-blend-difference` (tagged `text` / `blend-mode`, not `caption-style`, so it won't appear under the filter above) uses `mix-blend-mode: difference` to invert text against HTML/Canvas backgrounds (note: on Pi Android Tier 2, HTML `mix-blend-mode` does not sample underlying hardware `<video>` frames — over busy `<video>` footage, prefer a subtle translucent scrim or text shadow/outline instead).
 
 Browse all with previews: [hyperframes.heygen.com/catalog](https://hyperframes.heygen.com/catalog)
 
@@ -159,4 +159,4 @@ Caption components ship with transparent backgrounds — they're pure overlays. 
 - Sync to transcript timestamps.
 - One group visible at a time.
 - Every group must have a hard `tl.set` kill at `group.end`.
-- Fonts: the compiler auto-embeds only its **built-in mapped set** (Inter, Roboto, Montserrat, …) — for those, just declare `font-family` in CSS. Any **other** font (a brand/custom font like `TT Norms Pro`, or a non-Latin CJK/Devanagari family) is **not** auto-supplied: it needs an `@font-face` pointing at a real `.woff2` shipped with the project, or the text silently falls back to a generic font in the render. Don't assume a `font-family` you can see locally will render — the render machine is a clean headless Chrome with no installed fonts.
+- Fonts: the compiler auto-embeds only its **built-in mapped set** (Inter, Roboto, Montserrat, …) — for those, just declare `font-family` in CSS. Any **other** font (a brand/custom font like `TT Norms Pro`, or a non-Latin CJK/Devanagari family) is **not** auto-supplied: it needs an `@font-face` pointing at a real `.woff2` shipped with the project, or the text silently falls back to a generic font in the render. Don't assume a `font-family` you can see locally will render — on Android WebView, custom brand fonts still need a local `@font-face` pointing at a shipped `.woff2`/`.ttf` file (or bundled system CJK/Roboto fonts) so text never falls back unexpectedly.

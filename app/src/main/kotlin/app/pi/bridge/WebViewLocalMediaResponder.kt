@@ -207,7 +207,16 @@ internal object WebViewLocalMediaResponder {
             return null
         }
         if (decodedPath.startsWith(LOCAL_ASSET_PREFIX)) {
-            val rel = decodedPath.removePrefix(LOCAL_ASSET_PREFIX).trimStart('/')
+            var rel = decodedPath.removePrefix(LOCAL_ASSET_PREFIX).trimStart('/')
+            // Optional per-render session prefix (`__pi_r<digits>/`) allows tiled atlas iframes
+            // to share Blink's in-process MemoryCache within a render while guaranteeing zero
+            // stale asset reuse across separate renders.
+            if (rel.startsWith("__pi_r")) {
+                val slash = rel.indexOf('/')
+                if (slash > 6 && rel.substring(6, slash).all { it in '0'..'9' }) {
+                    rel = rel.substring(slash + 1).trimStart('/')
+                }
+            }
             return if (rel.isNotEmpty()) LocalRoute.RelativeAsset(rel) else null
         }
         if (decodedPath.startsWith("/") && decodedPath.length > 1) {
@@ -386,12 +395,14 @@ internal object WebViewLocalMediaResponder {
         val mime = mimeTypeForFileName(file.name)
         val encoding = encodingForMime(mime)
         val totalSize = file.length()
+        val cachePolicy = cacheControlForMime(mime)
         return when (val range = parseByteRange(rangeHeader, totalSize)) {
             is ByteRange.Unsatisfiable -> unsatisfiableResponse(range.totalSize)
             is ByteRange.Partial -> {
                 val headers = buildHeaders(
                     contentLength = range.contentLength,
                     contentRange = "bytes ${range.start}-${range.endInclusive}/${range.totalSize}",
+                    cacheControl = "no-store",
                 )
                 val stream = if (isHead) {
                     ByteArrayInputStream(ByteArray(0))
@@ -403,7 +414,7 @@ internal object WebViewLocalMediaResponder {
                 WebResourceResponse(mime, encoding, 206, "Partial Content", headers, stream)
             }
             ByteRange.Full -> {
-                val headers = buildHeaders(contentLength = totalSize, contentRange = null)
+                val headers = buildHeaders(contentLength = totalSize, contentRange = null, cacheControl = cachePolicy)
                 val stream = if (isHead || totalSize == 0L) {
                     ByteArrayInputStream(ByteArray(0))
                 } else {
@@ -510,13 +521,35 @@ internal object WebViewLocalMediaResponder {
         }
     }
 
-    private fun buildHeaders(contentLength: Long, contentRange: String?): Map<String, String> {
+    /**
+     * Static immutable subresources (images, fonts, JS, CSS, WASM) are cacheable within a single
+     * render WebView so multi-iframe Tile Atlas layouts share one decoded resource in Blink's
+     * in-process MemoryCache instead of duplicating assets per tile. Dynamic HTML and streaming
+     * media remain `no-store`.
+     */
+    internal fun cacheControlForMime(mime: String): String {
+        val lower = mime.lowercase(Locale.US)
+        return when {
+            lower.startsWith("image/") ||
+                lower.startsWith("font/") ||
+                lower == "text/css" ||
+                lower == "application/javascript" ||
+                lower == "application/wasm" -> "public, max-age=3600"
+            else -> "no-store"
+        }
+    }
+
+    private fun buildHeaders(
+        contentLength: Long,
+        contentRange: String?,
+        cacheControl: String = "no-store",
+    ): Map<String, String> {
         val map = LinkedHashMap<String, String>(5)
         map["Accept-Ranges"] = "bytes"
         map["Content-Length"] = contentLength.coerceAtLeast(0L).toString()
         if (contentRange != null) map["Content-Range"] = contentRange
         map["Access-Control-Allow-Origin"] = "https://$LOCAL_ASSET_DOMAIN"
-        map["Cache-Control"] = "no-store"
+        map["Cache-Control"] = cacheControl
         return map
     }
 

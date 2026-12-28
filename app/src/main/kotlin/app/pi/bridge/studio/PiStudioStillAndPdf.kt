@@ -633,6 +633,36 @@ internal object StudioStillAndPdfRenderer {
         return out ?: throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染未生成图像。", stage = "still"))
     }
 
+    /**
+     * Single-entry FrameExtractor reuse across a still batch. Media3 FrameExtractor shares one
+     * process-wide ExoPlayer singleton, so at most one instance may stay open; switching key
+     * closes the previous instance first. Timed effects (activeAtMs-dependent) are never cached.
+     */
+    private class FrameExtractorCache {
+        private var key: String? = null
+        private var extractor: FrameExtractor? = null
+
+        fun obtain(newKey: String, build: () -> FrameExtractor): FrameExtractor {
+            val current = extractor
+            if (current != null && key == newKey) return current
+            close()
+            val created = build()
+            key = newKey
+            extractor = created
+            return created
+        }
+
+        fun invalidate(brokenKey: String) {
+            if (key == brokenKey) close()
+        }
+
+        fun close() {
+            runCatching { extractor?.close() }
+            extractor = null
+            key = null
+        }
+    }
+
     internal fun renderDirectStillBatch(
         context: Context,
         compiled: PiStudioEngine.CompiledStudioJob,
@@ -644,6 +674,7 @@ internal object StudioStillAndPdfRenderer {
         val ir = compiled.ir
         val hasHtml = ir.assembledHtml != null && ir.hasHtmlGraphics
         val hasVideo = ir.videoClips.isNotEmpty()
+        val extractorCache = FrameExtractorCache()
 
         if (hasHtml && !hasVideo) {
             captureHtmlStillBatch(
@@ -681,6 +712,7 @@ internal object StudioStillAndPdfRenderer {
                     globalEffects = ir.videoEffects,
                     globalActiveAtMs = timeMs,
                     enableUltraHdr = true,
+                    extractorCache = extractorCache,
                 )
                 if (directBmp != null) {
                     onFrame(idx, timeMs, directBmp)
@@ -717,6 +749,7 @@ internal object StudioStillAndPdfRenderer {
                             globalEffects = globalForClip,
                             globalActiveAtMs = timeMs,
                             enableUltraHdr = false,
+                            extractorCache = extractorCache,
                         )?.let { raw ->
                             try {
                                 drawClipBitmapFitToCanvas(canvas, raw, ir.width, ir.height, clip.rect)
@@ -737,14 +770,18 @@ internal object StudioStillAndPdfRenderer {
             }
         }
 
-        if (hasHtml) {
-            captureHtmlStillBatch(
-                context, ir.assembledHtml, compiled.baseDir,
-                ir.authoredWidth, ir.authoredHeight, ir.width, ir.height,
-                timesMs, transparentBg = true,
-            ) { idx, tMs, overlay -> compositeFrame(idx, tMs, overlay) }
-        } else {
-            timesMs.forEachIndexed { idx, tMs -> compositeFrame(idx, tMs, null) }
+        try {
+            if (hasHtml) {
+                captureHtmlStillBatch(
+                    context, ir.assembledHtml, compiled.baseDir,
+                    ir.authoredWidth, ir.authoredHeight, ir.width, ir.height,
+                    timesMs, transparentBg = true,
+                ) { idx, tMs, overlay -> compositeFrame(idx, tMs, overlay) }
+            } else {
+                timesMs.forEachIndexed { idx, tMs -> compositeFrame(idx, tMs, null) }
+            }
+        } finally {
+            extractorCache.close()
         }
     }
 
@@ -788,6 +825,7 @@ internal object StudioStillAndPdfRenderer {
         globalEffects: List<StudioMedia3Effects.VideoEffectSpec> = emptyList(),
         globalActiveAtMs: Long = 0L,
         enableUltraHdr: Boolean = false,
+        extractorCache: FrameExtractorCache? = null,
     ): Bitmap? {
         val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
         return if (clip.isImage) {
@@ -831,22 +869,49 @@ internal object StudioStillAndPdfRenderer {
             }
             // Official Media3 FrameExtractor: FrameExtractorInternal allocates a fresh caller-owned Bitmap
             // (including native Gainmap when enableUltraHdr=true) and never recycles it on close().
+            val hasTimedEffects = (clipEffects + globalEffects).any { it.startMs != null || it.endMs != null }
+            val cacheKey = if (extractorCache != null && !hasTimedEffects) {
+                buildString {
+                    append(uri).append('|').append(evenW).append('x').append(evenH).append('|').append(enableUltraHdr)
+                    for (ef in clipEffects) append('|').append(ef.fingerprint())
+                    for (ef in globalEffects) append('|').append(ef.fingerprint())
+                }
+            } else {
+                null
+            }
+            fun buildExtractor(): FrameExtractor {
+                val builder = FrameExtractor.Builder(context.applicationContext, MediaItem.fromUri(uri))
+                    .setSeekParameters(SeekParameters.EXACT)
+                    .setEffects(extractorEffects)
+                if (enableUltraHdr && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    builder.setEnableUltraHdr(true)
+                }
+                return builder.build()
+            }
             val media3Bmp = runCatching {
                 app.pi.bridge.media.MediaExecutionScheduler.withFrameExtractorLock {
-                    val builder = FrameExtractor.Builder(context.applicationContext, MediaItem.fromUri(uri))
-                        .setSeekParameters(SeekParameters.EXACT)
-                        .setEffects(extractorEffects)
-                    if (enableUltraHdr && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        builder.setEnableUltraHdr(true)
-                    }
-                    builder.build().use { extractor ->
-                        extractor.getFrame(tsMs).get(12L, TimeUnit.SECONDS).bitmap.takeIf { !it.isRecycled }
+                    if (cacheKey != null && extractorCache != null) {
+                        val extractor = extractorCache.obtain(cacheKey) { buildExtractor() }
+                        try {
+                            extractor.getFrame(tsMs).get(12L, TimeUnit.SECONDS).bitmap.takeIf { !it.isRecycled }
+                        } catch (t: Throwable) {
+                            extractorCache.invalidate(cacheKey)
+                            throw t
+                        }
+                    } else {
+                        // Ensure no cached extractor stays open while another instance is created
+                        // (Media3 FrameExtractor shares one process-wide ExoPlayer singleton).
+                        extractorCache?.close()
+                        buildExtractor().use { extractor ->
+                            extractor.getFrame(tsMs).get(12L, TimeUnit.SECONDS).bitmap.takeIf { !it.isRecycled }
+                        }
                     }
                 }
             }.getOrNull()
             if (media3Bmp != null) return media3Bmp
 
             // Fallback: scaled platform MediaMetadataRetriever (API 28+ BitmapParams ARGB_8888)
+            extractorCache?.close()
             val retriever = MediaMetadataRetriever()
             try {
                 if (uri.scheme == "file" && uri.path != null) {
@@ -1366,26 +1431,74 @@ internal object StudioStillAndPdfRenderer {
                 awaitNextViewDraw(wv)
             }
 
-            for ((idx, timeMs) in timesMs.withIndex()) {
-                errRef.get()?.let { throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still")) }
-                // 2-pass seek: pass 1 reveals timed clips & decodes newly-visible <img>; pass 2 locks CSS/GSAP animations.
-                repeat(2) {
-                    val raw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, true) : '1';")
-                    if (StudioGpuEffects.parseSeekFrameDirective(raw, outH).statusCode == 2) {
-                        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6_000L)
-                        while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
-                            if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
-                            Thread.sleep(20L)
+            var cachedOverlay: Bitmap? = null
+            try {
+                for ((idx, timeMs) in timesMs.withIndex()) {
+                    errRef.get()?.let { throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "静帧渲染失败：${it.message}", stage = "still")) }
+                    // Batch fast path: if the HTML overlay visual state is unchanged from the previous
+                    // captured frame (JS returns status 3), reuse the cached bitmap and skip the whole
+                    // seek/commit/PixelCopy chain. Only enabled for multi-frame batches.
+                    val reusable = timesMs.size > 1 && cachedOverlay?.isRecycled == false
+                    if (reusable) {
+                        val probeRaw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, false) : '1';")
+                        val probeStatus = StudioGpuEffects.parseSeekFrameDirective(probeRaw, outH).statusCode
+                        if (probeStatus == 3) {
+                            val copy = cachedOverlay!!.copy(Bitmap.Config.ARGB_8888, false)
+                                ?: throw IllegalStateException("静帧复用复制失败")
+                            try {
+                                onFrame(idx, timeMs, copy)
+                            } catch (t: Throwable) {
+                                runCatching { if (!copy.isRecycled) copy.recycle() }
+                                throw t
+                            }
+                            continue
+                        }
+                        if (probeStatus == 2) {
+                            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6_000L)
+                            while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
+                                if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
+                                Thread.sleep(20L)
+                            }
                         }
                     }
-                }
+                    // 2-pass seek: pass 1 reveals timed clips & decodes newly-visible <img>; pass 2 locks CSS/GSAP animations.
+                    repeat(2) {
+                        val raw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, true) : '1';")
+                        if (StudioGpuEffects.parseSeekFrameDirective(raw, outH).statusCode == 2) {
+                            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6_000L)
+                            while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
+                                if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
+                                Thread.sleep(20L)
+                            }
+                        }
+                    }
 
-                val bmp = if (useHardware) {
-                    captureHardwareFrame(activePres!!, wv, copyHandler!!)
-                } else {
-                    captureSoftwareFrame(wv)
+                    val bmp = if (useHardware) {
+                        captureHardwareFrame(activePres!!, wv, copyHandler!!)
+                    } else {
+                        captureSoftwareFrame(wv)
+                    }
+                    if (timesMs.size > 1) {
+                        val owned = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                        if (owned != null) {
+                            cachedOverlay?.let { old -> runCatching { if (!old.isRecycled) old.recycle() } }
+                            cachedOverlay = owned
+                        } else {
+                            cachedOverlay?.let { old -> runCatching { if (!old.isRecycled) old.recycle() } }
+                            cachedOverlay = null
+                        }
+                        try {
+                            onFrame(idx, timeMs, bmp)
+                        } catch (t: Throwable) {
+                            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                            throw t
+                        }
+                    } else {
+                        onFrame(idx, timeMs, bmp)
+                    }
                 }
-                onFrame(idx, timeMs, bmp)
+            } finally {
+                cachedOverlay?.let { old -> runCatching { if (!old.isRecycled) old.recycle() } }
             }
         } finally {
             disposed.set(true)
