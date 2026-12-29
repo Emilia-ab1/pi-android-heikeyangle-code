@@ -73,4 +73,21 @@ class TerminalMigrationTest {
         assertTrue("expected compacted path, got: $compact", compact.length <= 22)
         assertTrue("expected leaf in compacted path, got: $compact", compact.endsWith("sub"))
     }
+
+    @Test
+    fun settledTerminalBottomInsetResizesOncePerImeTransition() {
+        // Closed idle
+        assertEquals(48, resolveSettledTerminalBottomInsetPx(48, 0, 0, 48, true))
+        // Opening animation: snaps immediately to final target (900) and stays constant across frames
+        assertEquals(900, resolveSettledTerminalBottomInsetPx(48, 120, 900, 48, true))
+        assertEquals(900, resolveSettledTerminalBottomInsetPx(48, 640, 900, 900, true))
+        // Settled open
+        assertEquals(900, resolveSettledTerminalBottomInsetPx(48, 900, 900, 900, true))
+        // Closing animation: holds 900 while keyboard glides down, expands once when settled at 0
+        assertEquals(900, resolveSettledTerminalBottomInsetPx(48, 640, 0, 900, true))
+        assertEquals(900, resolveSettledTerminalBottomInsetPx(48, 120, 0, 900, true))
+        assertEquals(48, resolveSettledTerminalBottomInsetPx(48, 0, 0, 900, true))
+        // Pre-API 30 fallback tracks live max(nav, ime)
+        assertEquals(640, resolveSettledTerminalBottomInsetPx(48, 640, 0, 900, false))
+    }
 }

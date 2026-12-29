@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
@@ -15,8 +16,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,6 +48,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -51,7 +62,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -93,26 +107,23 @@ import kotlinx.coroutines.delay
  *   `TIOCSWINSZ` + `SIGWINCH`，Shell / `vim` / `htop` / `pi` TUI 实时重排不闪烁；
  * - 离开界面只解绑视图引用、**绝不杀死后台终端进程**。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TerminalPane(
     palette: TerminalPalette,
     viewHolder: TerminalViewRef,
     modifier: Modifier = Modifier,
+    expectingInitialTab: Boolean = false,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val activeTab = PiTerminalManager.activeTab
     val fontSizeSp = PiTerminalManager.fontSizeSp
     val keepScreenOn = PiTerminalManager.keepScreenOn
     val spawning = PiTerminalManager.spawning
     val lastError = PiTerminalManager.lastError
-    val toastMessage = PiTerminalManager.toastMessage
-    val toastEpoch = PiTerminalManager.toastEpoch
 
     val ghosttyState = rememberGhosttyTerminalState()
-    val ctrlSticky by ghosttyState.extraKeys.ctrl.collectAsState()
-    val altSticky by ghosttyState.extraKeys.alt.collectAsState()
-    val ctrlState = ModifierState.fromGhostty(ctrlSticky)
-    val altState = ModifierState.fromGhostty(altSticky)
 
     val codeFontRes = PiTheme.typography.codeFontResRegular()
     val typeface = remember(context, codeFontRes) {
@@ -133,19 +144,22 @@ fun TerminalPane(
         PiTerminalManager.applyPalette(palette)
     }
 
-    LaunchedEffect(toastEpoch) {
-        if (toastMessage != null) {
-            delay(1800)
-            PiTerminalManager.clearToast()
-        }
-    }
-
     // Close search when switching tabs or when the last tab closes.
     LaunchedEffect(activeTab?.id) {
         if (viewHolder.searchOpen) {
             viewHolder.searchOpen = false
         }
         ghosttyState.extraKeys.consumeModifiers()
+    }
+
+    // 保持终端视图焦点（不弹软键盘），避免 libghostty-android 在 !focused 时强行退化成 1px 细空心框光标。
+    LaunchedEffect(activeTab?.id, viewHolder.searchOpen) {
+        if (activeTab != null && !viewHolder.searchOpen) {
+            val view = viewHolder.view
+            if (view != null && !view.hasFocus()) {
+                view.requestFocus()
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -158,6 +172,29 @@ fun TerminalPane(
 
     // Unsafe multi-line paste confirmation & OSC 52 clipboard read prompts.
     GhosttyDialogs(state = ghosttyState)
+
+    val navInsets = WindowInsets.navigationBars
+    val imeInsets = WindowInsets.ime
+    val imeTargetInsets = WindowInsets.imeAnimationTarget
+    var settledBottomInsetPx by remember { mutableIntStateOf(navInsets.getBottom(density).coerceAtLeast(0)) }
+    LaunchedEffect(density, navInsets, imeInsets, imeTargetInsets) {
+        snapshotFlow {
+            resolveSettledTerminalBottomInsetPx(
+                navBottomPx = navInsets.getBottom(density),
+                imeBottomPx = imeInsets.getBottom(density),
+                imeTargetBottomPx = imeTargetInsets.getBottom(density),
+                previousSettledBottomPx = settledBottomInsetPx,
+                supportsImeAnimationTarget = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+            )
+        }.collect { next ->
+            if (next != settledBottomInsetPx) {
+                settledBottomInsetPx = next
+            }
+        }
+    }
+    var bottomDockHeightPx by remember { mutableIntStateOf(0) }
+    val terminalBottomPadDp = with(density) { (settledBottomInsetPx + bottomDockHeightPx).toDp() }
+    val bgArgb = palette.background.toArgb()
 
     Column(
         modifier = modifier
@@ -181,134 +218,230 @@ fun TerminalPane(
                 .fillMaxWidth()
                 .background(palette.background),
         ) {
-            if (activeTab != null) {
-                GhosttyTerminal(
-                    session = activeTab.session,
-                    state = ghosttyState,
-                    modifier = Modifier.fillMaxSize(),
-                    theme = ghosttyTheme,
-                    darkColorScheme = palette.isDark,
-                    typeface = typeface,
-                    fontSizeSp = fontSizeSp,
-                    focusOnAttach = false,
-                    onFontSizeChanged = { nextSp ->
-                        PiTerminalManager.setFontSize(context, nextSp, showToast = true)
-                    },
-                    onOpenUrl = { url ->
-                        openTerminalUrl(context, url)
-                    },
-                    configure = { view ->
-                        if (view.fontSizeRangeSp != FONT_SIZE_RANGE) {
-                            view.fontSizeRangeSp = FONT_SIZE_RANGE
-                        }
-                        if (view.keepScreenOn != keepScreenOn) {
-                            view.keepScreenOn = keepScreenOn
-                        }
-                        if (viewHolder.view !== view) {
-                            viewHolder.view = view
-                        }
-                        PiTerminalManager.attachView(view, latestPalette)
-                    },
-                )
+            // 终端画布层：仅在软键盘起/止时缩放一次 SurfaceView，避免动画期间逐帧销毁重建 EGL Surface 导致卡顿。
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = terminalBottomPadDp)
+                    .background(palette.background),
+            ) {
+                if (activeTab != null) {
+                    GhosttyTerminal(
+                        session = activeTab.session,
+                        state = ghosttyState,
+                        modifier = Modifier.fillMaxSize(),
+                        theme = ghosttyTheme,
+                        darkColorScheme = palette.isDark,
+                        typeface = typeface,
+                        fontSizeSp = fontSizeSp,
+                        focusOnAttach = false,
+                        onFontSizeChanged = { nextSp ->
+                            PiTerminalManager.setFontSize(context, nextSp, showToast = true)
+                        },
+                        onOpenUrl = { url ->
+                            openTerminalUrl(context, url)
+                        },
+                        configure = { view ->
+                            view.setBackgroundColor(bgArgb)
+                            if (view.fontSizeRangeSp != FONT_SIZE_RANGE) {
+                                view.fontSizeRangeSp = FONT_SIZE_RANGE
+                            }
+                            if (view.keepScreenOn != keepScreenOn) {
+                                view.keepScreenOn = keepScreenOn
+                            }
+                            val newlyAttached = viewHolder.view !== view
+                            if (newlyAttached) {
+                                viewHolder.view = view
+                            }
+                            PiTerminalManager.attachView(view, latestPalette)
+                            if (newlyAttached && !viewHolder.searchOpen && !view.hasFocus()) {
+                                view.post {
+                                    if (!viewHolder.searchOpen && view.isAttachedToWindow && !view.hasFocus()) {
+                                        view.requestFocus()
+                                    }
+                                }
+                            }
+                        },
+                    )
 
-                // Subtle OSC 9;4 progress bar at the top edge when a command reports progress (0dp when idle).
-                GhosttyProgressIndicator(
-                    session = activeTab.session,
+                    // Subtle OSC 9;4 progress bar at the top edge when a command reports progress (0dp when idle).
+                    GhosttyProgressIndicator(
+                        session = activeTab.session,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .align(Alignment.TopCenter),
+                    )
+                } else if (spawning || (expectingInitialTab && lastError == null)) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        PiSpinner(
+                            size = 24.dp,
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                        Text(
+                            text = tr("正在启动终端…", "Starting terminal…"),
+                            color = palette.foreground.copy(alpha = 0.75f),
+                            fontSize = 13.sp,
+                        )
+                    }
+                } else {
+                    TerminalEmptyOrErrorState(
+                        palette = palette,
+                        error = lastError,
+                        onLaunch = { PiTerminalManager.createTab(context) },
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+
+                TerminalToastOverlay(
+                    palette = palette,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp),
+                )
+            }
+
+            // 底部辅助键条与进程退出条：外层跟随实时 IME 平滑升降，内层仅测量键条本身高度。
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.navigationBars
+                            .union(WindowInsets.ime)
+                            .only(WindowInsetsSides.Bottom),
+                    ),
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.dp)
-                        .align(Alignment.TopCenter),
-                )
-            } else if (spawning) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .onSizeChanged { size ->
+                            if (size.height != bottomDockHeightPx) {
+                                bottomDockHeightPx = size.height
+                            }
+                        },
                 ) {
-                    PiSpinner(
-                        size = 24.dp,
-                        strokeWidth = 2.dp,
-                        color = palette.accent,
-                    )
-                    Text(
-                        text = tr("正在启动终端…", "Starting terminal…"),
-                        color = palette.foreground.copy(alpha = 0.75f),
-                        fontSize = 13.sp,
+                if (activeTab != null && !activeTab.running) {
+                    ExitedBanner(
+                        palette = palette,
+                        exitCode = activeTab.exitCode,
+                        onRestart = { PiTerminalManager.restartTab(context, activeTab.id) },
+                        onClose = { PiTerminalManager.closeTab(activeTab.id) },
                     )
                 }
-            } else {
-                TerminalEmptyOrErrorState(
-                    palette = palette,
-                    error = lastError,
-                    onLaunch = { PiTerminalManager.createTab(context) },
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            }
 
-            // 悬浮轻提示胶囊（OSC 通知、缩放字号、复制屏幕等反馈）
-            androidx.compose.animation.AnimatedVisibility(
-                visible = toastMessage != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 10.dp),
-            ) {
-                val msg = toastMessage ?: return@AnimatedVisibility
-                Box(
-                    modifier = Modifier
-                        .piSurface(
-                            depth = PiDepth.Floating,
-                            shape = RoundedCornerShape(8.dp),
-                            containerColor = palette.chromeBg.copy(alpha = 0.95f),
-                            borderColor = palette.border,
-                            borderWidth = 0.5.dp,
-                        )
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        text = msg,
-                        color = palette.foreground,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
+                    TerminalKeyBarHost(
+                        palette = palette,
+                        ghosttyState = ghosttyState,
+                        keyBarRows = keyBarRows,
+                        viewHolder = viewHolder,
                     )
                 }
             }
         }
-
-        // 进程已退出横幅（用户输 exit 或命令结束后一键重启或关闭标签）
-        if (activeTab != null && !activeTab.running) {
-            ExitedBanner(
-                palette = palette,
-                exitCode = activeTab.exitCode,
-                onRestart = { PiTerminalManager.restartTab(context, activeTab.id) },
-                onClose = { PiTerminalManager.closeTab(activeTab.id) },
-            )
-        }
-
-        // 底部辅助键条（位于软键盘上方）
-        TerminalKeyBar(
-            palette = palette,
-            ctrlState = ctrlState,
-            altState = altState,
-            rows = keyBarRows,
-            onModifierTap = { mod ->
-                when (mod) {
-                    StickyModifier.Ctrl -> ghosttyState.extraKeys.toggleCtrl()
-                    StickyModifier.Alt -> ghosttyState.extraKeys.toggleAlt()
-                }
-            },
-            onKey = { key ->
-                val view = viewHolder.view ?: return@TerminalKeyBar
-                val session = view.session ?: return@TerminalKeyBar
-                if (session.isFinished) return@TerminalKeyBar
-                dispatchBarKey(view, ghosttyState.extraKeys, key)
-            },
-            onPaste = { PiTerminalManager.pasteToActive(context, viewHolder.view) },
-        )
     }
 }
 
+@Composable
+private fun TerminalToastOverlay(
+    palette: TerminalPalette,
+    modifier: Modifier = Modifier,
+) {
+    val toastMessage = PiTerminalManager.toastMessage
+    val toastEpoch = PiTerminalManager.toastEpoch
+    LaunchedEffect(toastEpoch) {
+        if (toastMessage != null) {
+            delay(1800)
+            PiTerminalManager.clearToast()
+        }
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = toastMessage != null,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier,
+    ) {
+        val msg = toastMessage ?: return@AnimatedVisibility
+        Box(
+            modifier = Modifier
+                .piSurface(
+                    depth = PiDepth.Floating,
+                    shape = RoundedCornerShape(8.dp),
+                    containerColor = palette.chromeBg.copy(alpha = 0.95f),
+                    borderColor = palette.border,
+                    borderWidth = 0.5.dp,
+                )
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+        ) {
+            Text(
+                text = msg,
+                color = palette.foreground,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TerminalKeyBarHost(
+    palette: TerminalPalette,
+    ghosttyState: io.github.sagernet.libghostty.compose.GhosttyTerminalState,
+    keyBarRows: List<List<TerminalBarKey>>,
+    viewHolder: TerminalViewRef,
+) {
+    val context = LocalContext.current
+    val ctrlSticky by ghosttyState.extraKeys.ctrl.collectAsState()
+    val altSticky by ghosttyState.extraKeys.alt.collectAsState()
+    val ctrlState = ModifierState.fromGhostty(ctrlSticky)
+    val altState = ModifierState.fromGhostty(altSticky)
+    TerminalKeyBar(
+        palette = palette,
+        ctrlState = ctrlState,
+        altState = altState,
+        rows = keyBarRows,
+        onModifierTap = { mod ->
+            when (mod) {
+                StickyModifier.Ctrl -> ghosttyState.extraKeys.toggleCtrl()
+                StickyModifier.Alt -> ghosttyState.extraKeys.toggleAlt()
+            }
+        },
+        onKey = { key ->
+            val view = viewHolder.view ?: return@TerminalKeyBar
+            val session = view.session ?: return@TerminalKeyBar
+            if (session.isFinished) return@TerminalKeyBar
+            dispatchBarKey(view, ghosttyState.extraKeys, key)
+        },
+        onPaste = { PiTerminalManager.pasteToActive(context, viewHolder.view) },
+    )
+}
+
+internal fun resolveSettledTerminalBottomInsetPx(
+    navBottomPx: Int,
+    imeBottomPx: Int,
+    imeTargetBottomPx: Int,
+    previousSettledBottomPx: Int,
+    supportsImeAnimationTarget: Boolean,
+): Int {
+    val nav = navBottomPx.coerceAtLeast(0)
+    val ime = imeBottomPx.coerceAtLeast(0)
+    if (!supportsImeAnimationTarget) {
+        return maxOf(nav, ime)
+    }
+    val target = imeTargetBottomPx.coerceAtLeast(0)
+    if (ime == target) {
+        return maxOf(nav, ime)
+    }
+    if (target > nav) {
+        return target
+    }
+    return maxOf(nav, previousSettledBottomPx.coerceAtLeast(ime))
+}
 private val FONT_SIZE_RANGE = TerminalPreferences.MIN_FONT_SP..TerminalPreferences.MAX_FONT_SP
 
 private fun dispatchBarKey(
@@ -667,7 +800,6 @@ internal fun showSoftKeyboard(context: Context, view: GhosttyTerminalView) {
 internal fun hideSoftKeyboard(context: Context, view: GhosttyTerminalView?) {
     val activity = context.findActivity()
     val target = view ?: activity?.currentFocus ?: activity?.window?.decorView ?: return
-    target.clearFocus()
     val window = activity?.window
     if (window != null) {
         WindowInsetsControllerCompat(window, target).hide(WindowInsetsCompat.Type.ime())

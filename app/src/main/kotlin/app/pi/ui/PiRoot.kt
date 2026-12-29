@@ -11,6 +11,8 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -1050,6 +1052,7 @@ fun PiRoot() {
             if (overlayState != null) lastOverlay = overlayState
             val renderOverlay = overlayState ?: lastOverlay
             val isSessionDrawer = renderOverlay?.slot == OverlaySlot.SessionList
+            val isTerminalOverlay = renderOverlay?.slot == OverlaySlot.Terminal
             val overlayBack = rememberPiPredictiveBackState()
             val overlayScope = rememberCoroutineScope()
             LaunchedEffect(overlayState) {
@@ -1059,24 +1062,25 @@ fun PiRoot() {
             }
             val ovSlideSpec = PiMotion.standard<IntOffset>()
             val ovFadeSpec = PiMotion.quick<Float>()
+            // 终端承载独立 SurfaceView（OpenGL ES）：禁用透明淡入淡出与位移动效，杜绝进出时的黑洞闪烁与错位。
             AnimatedVisibility(
                 visible = overlayState != null,
-                enter = if (isSessionDrawer) {
-                    slideInHorizontally(ovSlideSpec) { -(it * 0.22f).toInt() } + fadeIn(ovFadeSpec)
-                } else {
-                    slideInVertically(ovSlideSpec) { (it * 0.14f).toInt() } + fadeIn(ovFadeSpec)
+                enter = when {
+                    isTerminalOverlay -> EnterTransition.None
+                    isSessionDrawer -> slideInHorizontally(ovSlideSpec) { -(it * 0.22f).toInt() } + fadeIn(ovFadeSpec)
+                    else -> slideInVertically(ovSlideSpec) { (it * 0.14f).toInt() } + fadeIn(ovFadeSpec)
                 },
-                exit = if (isSessionDrawer) {
-                    slideOutHorizontally(ovSlideSpec) { -(it * 0.24f).toInt() } + fadeOut(ovFadeSpec)
-                } else {
-                    slideOutVertically(ovSlideSpec) { (it * 0.18f).toInt() } + fadeOut(ovFadeSpec)
+                exit = when {
+                    isTerminalOverlay -> ExitTransition.None
+                    isSessionDrawer -> slideOutHorizontally(ovSlideSpec) { -(it * 0.24f).toInt() } + fadeOut(ovFadeSpec)
+                    else -> slideOutVertically(ovSlideSpec) { (it * 0.18f).toInt() } + fadeOut(ovFadeSpec)
                 },
                 label = "root-overlay",
             ) {
                 val active = renderOverlay ?: return@AnimatedVisibility
                 Box(Modifier.fillMaxSize()) {
                     val scrimAlpha = (1f - overlayBack.progress) * 0.24f
-                    if (overlayBack.progress > 0.001f) {
+                    if (!isTerminalOverlay && overlayBack.progress > 0.001f) {
                         Box(
                             Modifier
                                 .fillMaxSize()
@@ -1086,9 +1090,15 @@ fun PiRoot() {
                     Surface(
                         modifier = Modifier
                             .fillMaxSize()
-                            .piPredictiveBackTransform(
-                                state = overlayBack,
-                                vertical = !isSessionDrawer,
+                            .then(
+                                if (isTerminalOverlay) {
+                                    Modifier
+                                } else {
+                                    Modifier.piPredictiveBackTransform(
+                                        state = overlayBack,
+                                        vertical = !isSessionDrawer,
+                                    )
+                                },
                             ),
                         color = MaterialTheme.colorScheme.background,
                     ) {

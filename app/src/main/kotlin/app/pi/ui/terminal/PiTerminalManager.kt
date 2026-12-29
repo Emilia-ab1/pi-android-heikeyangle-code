@@ -106,7 +106,7 @@ object PiTerminalManager {
     }
 
     fun applyPalette(palette: TerminalPalette) {
-        if (lastPalette == palette && tabs.isEmpty()) return
+        if (lastPalette == palette) return
         lastPalette = palette
         val theme = palette.toGhosttyTheme()
         for (tab in tabs) {
@@ -170,9 +170,11 @@ object PiTerminalManager {
         context: Context,
         guestCwd: String? = null,
         forceNewTab: Boolean = false,
+        palette: TerminalPalette? = null,
     ) {
         val app = context.applicationContext ?: context
         appContext = app
+        palette?.let { applyPalette(it) }
         ensureFontLoaded(app)
         val activeSystem = RuntimePreferences.get(app).selectedSystem
         if (tabs.isNotEmpty() && tabs.any { it.system != activeSystem }) {

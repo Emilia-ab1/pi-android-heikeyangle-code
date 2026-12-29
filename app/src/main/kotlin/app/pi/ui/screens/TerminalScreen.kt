@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -94,22 +93,26 @@ fun TerminalScreen(
     val piPalette = PiTheme.palette
     val palette = remember(piPalette) { TerminalPalette.of(piPalette) }
     val viewHolder = remember { TerminalViewRef() }
+    var launchSettled by remember {
+        mutableStateOf(PiTerminalManager.tabs.isNotEmpty() || PiTerminalManager.lastError != null)
+    }
 
     LaunchedEffect(initialGuestCwd) {
         PiTerminalManager.openOrFocus(
             context = context,
             guestCwd = initialGuestCwd,
+            palette = palette,
         )
+        launchSettled = true
     }
 
+    // 仅在根列消费横向系统栏避让；底部 IME/导航栏由 TerminalPane 分层承接（键条跟手滑、SurfaceView 仅起止缩放一次）。
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
             .windowInsetsPadding(
-                WindowInsets.navigationBars
-                    .union(WindowInsets.ime)
-                    .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+                WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal),
             ),
     ) {
         TerminalTabHeader(
@@ -120,6 +123,7 @@ fun TerminalScreen(
         TerminalPane(
             palette = palette,
             viewHolder = viewHolder,
+            expectingInitialTab = !launchSettled,
             modifier = Modifier.weight(1f),
         )
     }
