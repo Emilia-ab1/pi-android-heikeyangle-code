@@ -57,6 +57,142 @@ internal fun surfaceSheetResizeColumns(
     return maxOf(safeViewport, currentMeasuredCols, targetCols).coerceIn(MIN_COLUMNS, MAX_COLUMNS)
 }
 
+internal const val STANDARD_TERMINAL_COLS = 80
+internal const val MAX_AUTO_FIT_COLS = 120
+internal const val MIN_FIT_SCALE = 0.48f
+internal const val COMPACT_VIEWPORT_SCROLL_ROWS = 24
+
+internal data class SurfaceFitPlan(
+    val usablePx: Float,
+    val naturalCols: Int,
+    val targetCols: Int,
+    val fitScale: Float,
+)
+
+internal data class SurfaceViewportMetrics(
+    val charWidthPx: Float,
+    val lineHeightPx: Float,
+    val viewportCols: Int,
+    val effectiveCols: Int,
+    val effectiveRows: Int,
+    val needsHorizontalScroll: Boolean,
+    val needsVerticalScroll: Boolean,
+    val canReportResize: Boolean,
+    val resizeTargetCols: Int,
+    val resizeTargetRows: Int,
+)
+
+internal fun computeSurfaceFitPlan(
+    viewportWidthPx: Int,
+    viewportPadHPx: Int,
+    baseCharWidthPx: Float,
+    rowCount: Int,
+    maxContentCols: Int,
+    requestedOverlayCols: Int?,
+    fitWidth: Boolean,
+): SurfaceFitPlan {
+    val safeBaseCw = baseCharWidthPx.coerceAtLeast(1f)
+    val usablePx = (viewportWidthPx - viewportPadHPx - 2).coerceAtLeast(1).toFloat()
+    val hasWidth = viewportWidthPx > viewportPadHPx
+    val naturalCols = if (hasWidth) {
+        kotlin.math.floor(usablePx / safeBaseCw).toInt().coerceIn(MIN_COLUMNS, STANDARD_TERMINAL_COLS)
+    } else {
+        56
+    }
+    val targetCols = if (rowCount <= 0) {
+        requestedOverlayCols ?: maxOf(naturalCols, 56)
+    } else {
+        maxOf(naturalCols, maxContentCols.coerceAtMost(MAX_AUTO_FIT_COLS))
+    }
+    val fitScale = if (fitWidth && hasWidth && targetCols > naturalCols) {
+        (usablePx / (targetCols * safeBaseCw)).coerceIn(MIN_FIT_SCALE, 1f)
+    } else {
+        1f
+    }
+    return SurfaceFitPlan(
+        usablePx = usablePx,
+        naturalCols = naturalCols,
+        targetCols = targetCols,
+        fitScale = fitScale,
+    )
+}
+
+internal fun computeSurfaceViewportMetrics(
+    fitPlan: SurfaceFitPlan,
+    measuredCharWidthPx: Float,
+    fontSizePx: Float,
+    viewportWidthPx: Int,
+    viewportHeightPx: Int,
+    viewportPadHPx: Int,
+    viewportPadVPx: Int,
+    rowCount: Int,
+    maxContentCols: Int,
+    fitWidth: Boolean,
+    useFullHeight: Boolean,
+    measuredCols: Int,
+    measuredRows: Int,
+): SurfaceViewportMetrics {
+    val safeMeasuredCw = measuredCharWidthPx.coerceAtLeast(1f)
+    val hasWidth = viewportWidthPx > viewportPadHPx
+    val idealCw = if (fitWidth && hasWidth && fitPlan.targetCols > fitPlan.naturalCols && fitPlan.fitScale > MIN_FIT_SCALE) {
+        fitPlan.usablePx / fitPlan.targetCols.toFloat()
+    } else {
+        safeMeasuredCw
+    }
+    val charWidthPx = if (idealCw < safeMeasuredCw && idealCw >= safeMeasuredCw * 0.94f) idealCw else safeMeasuredCw
+    val lineHeightPx = (charWidthPx * 2.0f)
+        .coerceIn(fontSizePx * 1.14f, fontSizePx * 1.30f)
+        .coerceAtLeast(1f)
+    val viewportCols = if (hasWidth) {
+        columnsForFloat(viewportWidthPx, chromePx = viewportPadHPx + 2, charPx = charWidthPx)
+    } else {
+        fitPlan.naturalCols
+    }
+    val effectiveCols = if (measuredCols > 0) measuredCols else fitPlan.naturalCols
+    val effectiveRows = if (measuredRows > 0) measuredRows else 24
+    val needsHorizontalScroll = maxContentCols > viewportCols
+    val availViewportHeightPx = (viewportHeightPx - viewportPadVPx).coerceAtLeast(0)
+    val needsVerticalScroll = if (availViewportHeightPx > 0) {
+        rowCount * lineHeightPx > availViewportHeightPx + 2f
+    } else if (useFullHeight) {
+        rowCount > effectiveRows
+    } else {
+        rowCount > COMPACT_VIEWPORT_SCROLL_ROWS
+    }
+    val resizeTargetCols = if (hasWidth) {
+        surfaceSheetResizeColumns(
+            fitWidth = fitWidth,
+            viewportCols = viewportCols,
+            currentMeasuredCols = measuredCols,
+            targetCols = fitPlan.targetCols,
+        )
+    } else {
+        0
+    }
+    val resizeTargetRows = if (hasWidth) {
+        if (useFullHeight && viewportHeightPx > viewportPadVPx) {
+            val usableH = (viewportHeightPx - viewportPadVPx).coerceAtLeast((lineHeightPx * 10).toInt())
+            (usableH / lineHeightPx).toInt().coerceIn(10, 100)
+        } else {
+            maxOf(24, rowCount + 2).coerceAtMost(42)
+        }
+    } else {
+        0
+    }
+    return SurfaceViewportMetrics(
+        charWidthPx = charWidthPx,
+        lineHeightPx = lineHeightPx,
+        viewportCols = viewportCols,
+        effectiveCols = effectiveCols,
+        effectiveRows = effectiveRows,
+        needsHorizontalScroll = needsHorizontalScroll,
+        needsVerticalScroll = needsVerticalScroll,
+        canReportResize = hasWidth,
+        resizeTargetCols = resizeTargetCols,
+        resizeTargetRows = resizeTargetRows,
+    )
+}
+
 internal const val FOOTER_COLLAPSED_ROWS = 2
 internal const val HEADER_COLLAPSED_ROWS = 2
 internal const val PLACEMENT_BELOW = "belowEditor"

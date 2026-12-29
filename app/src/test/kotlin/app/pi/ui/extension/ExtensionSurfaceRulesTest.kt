@@ -187,4 +187,63 @@ class ExtensionSurfaceRulesTest {
         assertEquals(80, surfaceSheetResizeColumns(fitWidth = false, viewportCols = 46, currentMeasuredCols = 80, targetCols = 80))
         assertEquals(92, surfaceSheetResizeColumns(fitWidth = false, viewportCols = 46, currentMeasuredCols = 0, targetCols = 92))
     }
+
+    @Test
+    fun `computeSurfaceFitPlan scales down wide surfaces cleanly and preserves 1-to-1 when disabled`() {
+        val fitPlan = computeSurfaceFitPlan(
+            viewportWidthPx = 1000,
+            viewportPadHPx = 32,
+            baseCharWidthPx = 20f,
+            rowCount = 20,
+            maxContentCols = 80,
+            requestedOverlayCols = null,
+            fitWidth = true,
+        )
+        assertEquals(48, fitPlan.naturalCols)
+        assertEquals(80, fitPlan.targetCols)
+        assertTrue(fitPlan.fitScale < 0.7f && fitPlan.fitScale >= MIN_FIT_SCALE)
+
+        val oneToOne = computeSurfaceFitPlan(
+            viewportWidthPx = 1000,
+            viewportPadHPx = 32,
+            baseCharWidthPx = 20f,
+            rowCount = 20,
+            maxContentCols = 80,
+            requestedOverlayCols = null,
+            fitWidth = false,
+        )
+        assertEquals(1f, oneToOne.fitScale, 0.0001f)
+    }
+
+    @Test
+    fun `computeSurfaceViewportMetrics computes resize target and scroll flags accurately`() {
+        val fitPlan = computeSurfaceFitPlan(
+            viewportWidthPx = 1000,
+            viewportPadHPx = 32,
+            baseCharWidthPx = 20f,
+            rowCount = 40,
+            maxContentCols = 80,
+            requestedOverlayCols = null,
+            fitWidth = true,
+        )
+        val metrics = computeSurfaceViewportMetrics(
+            fitPlan = fitPlan,
+            measuredCharWidthPx = 12.1f,
+            fontSizePx = 20f,
+            viewportWidthPx = 1000,
+            viewportHeightPx = 600,
+            viewportPadHPx = 32,
+            viewportPadVPx = 24,
+            rowCount = 40,
+            maxContentCols = 80,
+            fitWidth = true,
+            useFullHeight = true,
+            measuredCols = 0,
+            measuredRows = 0,
+        )
+        assertTrue(metrics.canReportResize)
+        assertTrue(metrics.needsVerticalScroll)
+        assertEquals(80, metrics.resizeTargetCols)
+        assertTrue(metrics.resizeTargetRows in 10..100)
+    }
 }

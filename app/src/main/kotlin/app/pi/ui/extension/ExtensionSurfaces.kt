@@ -77,6 +77,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
@@ -587,7 +588,6 @@ private fun SurfaceSheetBody(
 ) {
     val palette = PiTheme.palette
     val density = LocalDensity.current
-    val haptic = LocalHapticFeedback.current
     val clipboard = rememberPiClipboard()
     val measurer = rememberTextMeasurer()
 
@@ -596,11 +596,12 @@ private fun SurfaceSheetBody(
     var controlMode by remember(surfaceId) {
         mutableStateOf(if (hasTextCursor) SurfaceControlMode.Keyboard else SurfaceControlMode.Gamepad)
     }
-    // 支持鼠标触屏的组件允许折叠底部大手柄，留出最大画布视野
     var padHidden by remember(surfaceId) { mutableStateOf(false) }
     var copiedFlash by remember(surfaceId) { mutableStateOf(false) }
     var viewportWidthPx by remember { mutableIntStateOf(0) }
     var viewportHeightPx by remember { mutableIntStateOf(0) }
+    var measuredCols by remember(surfaceId) { mutableIntStateOf(0) }
+    var measuredRows by remember(surfaceId) { mutableIntStateOf(0) }
 
     LaunchedEffect(copiedFlash) {
         if (copiedFlash) {
@@ -609,7 +610,6 @@ private fun SurfaceSheetBody(
         }
     }
 
-    // 组件渲染出官方 CURSOR_MARKER / FAKE_CURSOR（等待文本输入）时自动切到键盘模式并拉起系统输入法
     LaunchedEffect(surfaceId, hasTextCursor) {
         if (hasTextCursor && !userPinnedMode) {
             controlMode = SurfaceControlMode.Keyboard
@@ -618,125 +618,86 @@ private fun SurfaceSheetBody(
     }
 
     val rows = remember(lines) { panelRows(lines) }
-    val maxContentCols = remember(rows) {
-        rows.maxOfOrNull { visibleColumns(it) } ?: 0
-    }
+    val maxContentCols = remember(rows) { rows.maxOfOrNull { visibleColumns(it) } ?: 0 }
     val quickShortcuts = remember(rows, interactive) {
         if (interactive) extractSurfaceShortcuts(rows) else emptyList()
     }
-
-    val viewportPadHPx = with(density) { (ViewportPadH * 2).roundToPx() }
-    val viewportPadVPx = with(density) { (ViewportPadV * 2).roundToPx() }
-    // 基准字号采用终端标准等宽字（mono）而非偏小的 monoSmall；宽组件自动按比例缩小适配，
-    // 适中组件（如 Tetris/Snake/菜单）则以与原生终端一致的清晰字号铺满屏幕。
-    val baseMono = PiTheme.text.mono
-    val baseCharWidthPx = remember(measurer, baseMono) {
-        (measurer.measure("0123456789", baseMono).size.width / 10f).coerceAtLeast(1f)
-    }
-    val usablePx = (viewportWidthPx - viewportPadHPx - 2).coerceAtLeast(1).toFloat()
-    val naturalCols = if (viewportWidthPx > viewportPadHPx) {
-        kotlin.math.floor(usablePx / baseCharWidthPx).toInt().coerceIn(MIN_COLUMNS, STANDARD_TERMINAL_COLS)
-    } else {
-        56
-    }
-
-    // 仅当内容确实超过手机自然列数（或官方 overlayOptions 指定了更宽列数）时才缩小字号；
-    // 适中画面保持 1:1 清晰终端比例，不再硬逼 80 列缩成小块。
     val requestedOverlayCols = remember(overlayOptions) {
         val raw = overlayOptions?.widthSpec?.trim()
         val parsed = raw?.takeIf { !it.endsWith("%") }?.toIntOrNull()
         val minW = overlayOptions?.minWidth
         listOfNotNull(parsed, minW).maxOrNull()?.coerceIn(MIN_COLUMNS, MAX_AUTO_FIT_COLS)
     }
-    val targetCols = when {
-        rows.isEmpty() -> requestedOverlayCols ?: maxOf(naturalCols, 56)
-        else -> maxOf(naturalCols, maxContentCols.coerceAtMost(MAX_AUTO_FIT_COLS))
+
+    val viewportPadHPx = with(density) { (ViewportPadH * 2).roundToPx() }
+    val viewportPadVPx = with(density) { (ViewportPadV * 2).roundToPx() }
+    val baseMono = PiTheme.text.mono
+    val baseCharWidthPx = remember(measurer, baseMono) {
+        (measurer.measure("0123456789", baseMono).size.width / 10f).coerceAtLeast(1f)
     }
-    val fitScale = if (fitWidth && viewportWidthPx > viewportPadHPx && targetCols > naturalCols) {
-        (usablePx / (targetCols * baseCharWidthPx)).coerceIn(MIN_FIT_SCALE, 1f)
-    } else {
-        1f
-    }
-    val monoStyle = remember(baseMono, fitScale) {
-        if (fitScale >= 0.999f) baseMono
-        else baseMono.copy(fontSize = baseMono.fontSize * fitScale, lineHeight = baseMono.lineHeight * fitScale)
+    val fitPlan = computeSurfaceFitPlan(
+        viewportWidthPx = viewportWidthPx,
+        viewportPadHPx = viewportPadHPx,
+        baseCharWidthPx = baseCharWidthPx,
+        rowCount = rows.size,
+        maxContentCols = maxContentCols,
+        requestedOverlayCols = requestedOverlayCols,
+        fitWidth = fitWidth,
+    )
+    val monoStyle = remember(baseMono, fitPlan.fitScale) {
+        if (fitPlan.fitScale >= 0.999f) {
+            baseMono
+        } else {
+            baseMono.copy(
+                fontSize = baseMono.fontSize * fitPlan.fitScale,
+                lineHeight = baseMono.lineHeight * fitPlan.fitScale,
+            )
+        }
     }
     val fontSizePx = with(density) { monoStyle.fontSize.toPx() }
-    val cellMetrics = remember(measurer, monoStyle, fontSizePx, fitWidth, viewportWidthPx, targetCols, naturalCols, fitScale, usablePx) {
-        val measuredCw = (measurer.measure("0123456789", monoStyle).size.width / 10f).coerceAtLeast(1f)
-        // 在自动适配模式下，字体 hinting 偶尔会把实测字宽多算 1%–3%，导致原本刚好装下的面板多出 1 列并触发横向滚动；
-        // 若理想单格宽在实测字宽 94% 以上，微收单格宽让整帧严丝合缝铺满视口。
-        val idealCw = if (fitWidth && viewportWidthPx > viewportPadHPx && targetCols > naturalCols && fitScale > MIN_FIT_SCALE) {
-            usablePx / targetCols.toFloat()
-        } else {
-            measuredCw
-        }
-        val cw = if (idealCw < measuredCw && idealCw >= measuredCw * 0.94f) idealCw else measuredCw
-        // 真实终端单元格高宽比约为 2:1（使 `██` 双列方块恰好呈 1:1 正方形、框线紧凑无缝），
-        // 避免 Compose 正文 1.5x lineHeight 把方块拉扁并在上下行间留下空隙。
-        val ch = (cw * 2.0f).coerceIn(fontSizePx * 1.14f, fontSizePx * 1.30f).coerceAtLeast(1f)
-        cw to ch
+    val measuredCharWidthPx = remember(measurer, monoStyle) {
+        (measurer.measure("0123456789", monoStyle).size.width / 10f).coerceAtLeast(1f)
     }
-    val charWidthPx = cellMetrics.first
-    val lineHeightPx = cellMetrics.second
+    val metrics = computeSurfaceViewportMetrics(
+        fitPlan = fitPlan,
+        measuredCharWidthPx = measuredCharWidthPx,
+        fontSizePx = fontSizePx,
+        viewportWidthPx = viewportWidthPx,
+        viewportHeightPx = viewportHeightPx,
+        viewportPadHPx = viewportPadHPx,
+        viewportPadVPx = viewportPadVPx,
+        rowCount = rows.size,
+        maxContentCols = maxContentCols,
+        fitWidth = fitWidth,
+        useFullHeight = useFullHeight,
+        measuredCols = measuredCols,
+        measuredRows = measuredRows,
+    )
 
-    val viewportCols = if (viewportWidthPx > viewportPadHPx) {
-        columnsForFloat(viewportWidthPx, chromePx = viewportPadHPx + 2, charPx = charWidthPx)
+    val latestOnResize by rememberUpdatedState(onResize)
+    val resizeTargetPacked = if (metrics.canReportResize) {
+        (metrics.resizeTargetCols.toLong() shl 32) or (metrics.resizeTargetRows.toLong() and 0xFFFFFFFFL)
     } else {
-        naturalCols
+        -1L
     }
-    var measuredCols by remember(surfaceId) { mutableIntStateOf(0) }
-    var measuredRows by remember(surfaceId) { mutableIntStateOf(0) }
-
-    LaunchedEffect(surfaceId, viewportWidthPx, viewportHeightPx, charWidthPx, lineHeightPx, useFullHeight, fitWidth, targetCols) {
-        if (viewportWidthPx <= viewportPadHPx) return@LaunchedEffect
-        val cols = surfaceSheetResizeColumns(
-            fitWidth = fitWidth,
-            viewportCols = viewportCols,
-            currentMeasuredCols = measuredCols,
-            targetCols = targetCols,
-        )
-        val rowCount = if (useFullHeight && viewportHeightPx > viewportPadVPx) {
-            val usableH = (viewportHeightPx - viewportPadVPx).coerceAtLeast((lineHeightPx * 10).toInt())
-            (usableH / lineHeightPx).toInt().coerceIn(10, 100)
-        } else {
-            // 紧凑浮层：按内容或合理高度报告，不再虚报 71 行导致空出半屏
-            maxOf(24, rows.size + 2).coerceAtMost(42)
-        }
-        if (cols != measuredCols || rowCount != measuredRows) {
-            measuredCols = cols
-            measuredRows = rowCount
-            onResize(surfaceId, cols, rowCount)
+    LaunchedEffect(surfaceId, resizeTargetPacked) {
+        if (resizeTargetPacked < 0L) return@LaunchedEffect
+        val targetCols = (resizeTargetPacked ushr 32).toInt()
+        val targetRows = resizeTargetPacked.toInt()
+        if (targetCols != measuredCols || targetRows != measuredRows) {
+            measuredCols = targetCols
+            measuredRows = targetRows
+            latestOnResize(surfaceId, targetCols, targetRows)
         }
     }
 
-    val effectiveCols = if (measuredCols > 0) measuredCols else naturalCols
-    val effectiveRows = if (measuredRows > 0) measuredRows else 24
-    val needsHorizontalScroll = remember(maxContentCols, viewportCols) { maxContentCols > viewportCols }
-    val availViewportHeightPx = (viewportHeightPx - viewportPadVPx).coerceAtLeast(0)
-    // 以实测像素高度为准判断溢出（软键盘弹起压缩视口高度时也能立刻启用原生滚动，不再被硬编码行数卡死）。
-    val needsVerticalScroll = remember(rows.size, effectiveRows, useFullHeight, availViewportHeightPx, lineHeightPx) {
-        if (availViewportHeightPx > 0) {
-            rows.size * lineHeightPx > availViewportHeightPx + 2f
-        } else if (useFullHeight) {
-            rows.size > effectiveRows
-        } else {
-            rows.size > COMPACT_VIEWPORT_SCROLL_ROWS
-        }
-    }
-    // 纯 2D 游戏手柄模式（无文本光标、非鼠标、无溢出）保留四向连续滑屏走格；
-    // 其余所有交互式虚拟视口组件（如 BTW / 列表 / 日志 / 编辑器，无论是否处于键盘模式或是否声明 handleMouse）
-    // 一律开启「手指自然上下滑动滚动」——先发 wheel 给组件，组件未处理时宿主自动回退 ↑/↓！
     val swipeToArrowsEnabled = interactive &&
         !supportsMouse &&
         !hasTextCursor &&
         controlMode == SurfaceControlMode.Gamepad &&
-        !needsHorizontalScroll &&
-        !needsVerticalScroll
-    val touchScrollEnabled = interactive && !needsVerticalScroll && !swipeToArrowsEnabled
-
-    val latestOnInput by rememberUpdatedState(onInput)
-    val latestOnMouse by rememberUpdatedState(onMouse)
+        !metrics.needsHorizontalScroll &&
+        !metrics.needsVerticalScroll
+    val touchScrollEnabled = interactive && !metrics.needsVerticalScroll && !swipeToArrowsEnabled
 
     val outerModifier = Modifier
         .fillMaxWidth()
@@ -749,336 +710,74 @@ private fun SurfaceSheetBody(
         modifier = outerModifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // ---- 顶部双行结构（手机窄屏标题绝不被挤碎）：Row 1 标题 + 最小化/关闭；Row 2 状态副标 + 横滑控制胶囊 ----
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (interactive) palette.accent else palette.dim),
-                )
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = title,
-                        style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (stackCount > 1) {
-                        SurfaceMetaBadge(text = tr("${stackCount}层", "${stackCount}L"), tint = palette.accent)
-                    }
-                }
-                val iconBtnShape = PiShapes.tag
-                if (onMinimize != null) {
-                    PiIconTile(
-                        icon = PiIcons.Remove,
-                        modifier = Modifier.piClickable(
-                            role = Role.Button,
-                            onClickLabel = tr("最小化去对话", "Minimize to chat"),
-                            pressedScale = PiMotion.pressScaleStrong,
-                            haptic = PiHaptic.Tick,
-                            onClick = onMinimize,
-                        ),
-                        size = 32.dp,
-                        iconSize = 16.dp,
-                        tone = palette.muted,
-                        containerColor = surfaceKeyBg(palette),
-                        shape = iconBtnShape,
-                        contentDescription = tr("最小化", "Minimize"),
-                    )
-                }
-                val closeLabel = tr("关闭", "Close")
-                PiIconTile(
-                    icon = PiIcons.Close,
-                    modifier = Modifier.piClickable(
-                        role = Role.Button,
-                        onClickLabel = closeLabel,
-                        pressedScale = PiMotion.pressScaleStrong,
-                        haptic = PiHaptic.Tick,
-                        onClick = onClose,
-                    ),
-                    size = 32.dp,
-                    iconSize = 16.dp,
-                    tone = palette.muted,
-                    containerColor = surfaceKeyBg(palette),
-                    shape = iconBtnShape,
-                    contentDescription = closeLabel,
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = buildString {
-                        append("${effectiveCols}×${rows.size.coerceAtLeast(1)}")
-                        when {
-                            !interactive -> append(tr(" · 只读", " · Read-only"))
-                            touchScrollEnabled -> append(tr(" · 滑屏滚动", " · Touch scroll"))
-                            swipeToArrowsEnabled -> append(tr(" · 滑屏操控", " · Swipe"))
-                            needsVerticalScroll -> append(tr(" · 可滑动", " · Scroll"))
-                            else -> append(tr(" · 交互", " · Active"))
-                        }
-                    },
-                    style = PiTheme.text.monoSmall,
-                    color = palette.dim,
-                    maxLines = 1,
-                    modifier = Modifier.padding(end = 2.dp),
-                )
-                if (interactive) {
-                    SurfaceToolbarPill(
-                        label = if (controlMode == SurfaceControlMode.Gamepad) tr("键盘", "Keys") else tr("手柄", "Pad"),
-                        active = controlMode == SurfaceControlMode.Keyboard,
-                        onClick = {
-                            userPinnedMode = true
-                            padHidden = false
-                            controlMode = if (controlMode == SurfaceControlMode.Gamepad) {
-                                SurfaceControlMode.Keyboard
-                            } else {
-                                SurfaceControlMode.Gamepad
-                            }
-                        },
-                    )
-                }
-                if (maxContentCols > naturalCols) {
-                    SurfaceToolbarPill(
-                        label = if (fitWidth) tr("原字号", "1:1") else tr("适配", "Fit"),
-                        active = !fitWidth,
-                        onClick = { fitWidth = !fitWidth },
-                    )
-                }
-                SurfaceToolbarPill(
-                    label = if (soundMuted) tr("已静音", "Muted") else tr("提示音", "Bell"),
-                    active = soundMuted,
-                    leadingIcon = if (soundMuted) PiIcons.VolumeOff else PiIcons.VolumeUp,
-                    onClick = onToggleSound,
-                )
-                if (rows.isNotEmpty()) {
-                    SurfaceToolbarPill(
-                        label = if (copiedFlash) tr("已复制", "Copied") else tr("复制文本", "Copy"),
-                        active = copiedFlash,
-                        leadingIcon = if (copiedFlash) PiIcons.Check else PiIcons.Copy,
-                        onClick = {
-                            clipboard.copy(trimEmptyEdgeLines(rows).joinToString("\n") { chromeText(it) })
-                            copiedFlash = true
-                        },
-                    )
-                }
-            }
-        }
-
-        // ---- 阻塞提示横幅（按 blockedKind 区分等待交互 vs 警告/受限） ----
-        blocked?.takeIf { it.isNotBlank() }?.let { reason ->
-            val isWaiting = blockedKind == "dialog" || blockedKind == "waiting" || blockedKind == "input"
-            val bannerTint = if (isWaiting) palette.accent else palette.warning
-            val bannerIcon = if (isWaiting) PiIcons.Hourglass else PiIcons.Warning
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .piSurface(
-                        depth = PiDepth.Flat,
-                        shape = PiShapes.card,
-                        containerColor = palette.infoBg,
-                        borderColor = bannerTint.copy(alpha = 0.42f),
-                    )
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PiIcon(
-                    icon = bannerIcon,
-                    size = PiIconSize.Inline,
-                    tint = bannerTint,
-                    contentDescription = null,
-                )
-                Text(
-                    text = reason,
-                    style = PiTheme.text.meta,
-                    color = palette.text,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
-        // ---- 沉降式终端 Cell Grid 视口 ----
-        val swipeStepPx = with(density) { 28.dp.toPx() }
-        val wheelStepPx = with(density) { 18.dp.toPx() }
-        val viewportShape = PiShapes.chip
-        val viewportModifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (useFullHeight) {
-                    Modifier.weight(1f, fill = true)
+        SurfaceSheetHeader(
+            title = title,
+            stackCount = stackCount,
+            interactive = interactive,
+            effectiveCols = metrics.effectiveCols,
+            rowCount = rows.size,
+            touchScrollEnabled = touchScrollEnabled,
+            swipeToArrowsEnabled = swipeToArrowsEnabled,
+            needsVerticalScroll = metrics.needsVerticalScroll,
+            controlMode = controlMode,
+            canToggleFitWidth = maxContentCols > fitPlan.naturalCols,
+            fitWidth = fitWidth,
+            soundMuted = soundMuted,
+            copiedFlash = copiedFlash,
+            onToggleControlMode = {
+                userPinnedMode = true
+                padHidden = false
+                controlMode = if (controlMode == SurfaceControlMode.Gamepad) {
+                    SurfaceControlMode.Keyboard
                 } else {
-                    Modifier.heightIn(min = 120.dp, max = 440.dp)
-                },
-            )
-            .piSurface(
-                depth = PiDepth.Flat,
-                shape = viewportShape,
-                containerColor = surfaceWellBg(palette),
-                borderColor = palette.borderMuted.copy(alpha = 0.45f),
-            )
-            .nestedScroll(ViewportScrollAbsorber)
-            .onSizeChanged { size ->
-                viewportWidthPx = size.width
-                viewportHeightPx = size.height
-            }
-            .then(
-                when {
-                    swipeToArrowsEnabled -> Modifier.pointerInput(surfaceId, swipeStepPx) {
-                        var accX = 0f
-                        var accY = 0f
-                        detectDragGestures(
-                            onDragStart = { accX = 0f; accY = 0f },
-                            onDragEnd = { accX = 0f; accY = 0f },
-                            onDragCancel = { accX = 0f; accY = 0f },
-                        ) { change, dragAmount ->
-                            change.consume()
-                            accX += dragAmount.x
-                            accY += dragAmount.y
-                            // 连续滑屏走格：每滑过一个步距即发出一次方向键 + 轻触觉，单手滑动即可连移多格
-                            while (abs(accX) >= swipeStepPx || abs(accY) >= swipeStepPx) {
-                                if (abs(accX) >= abs(accY)) {
-                                    val key = if (accX > 0f) SurfaceKeys.RIGHT else SurfaceKeys.LEFT
-                                    accX += if (accX > 0f) -swipeStepPx else swipeStepPx
-                                    accY *= 0.35f
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    latestOnInput(surfaceId, key)
-                                } else {
-                                    val key = if (accY > 0f) SurfaceKeys.DOWN else SurfaceKeys.UP
-                                    accY += if (accY > 0f) -swipeStepPx else swipeStepPx
-                                    accX *= 0.35f
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    latestOnInput(surfaceId, key)
-                                }
-                            }
-                        }
-                    }
-                    touchScrollEnabled -> Modifier.pointerInput(surfaceId, wheelStepPx, effectiveCols, rows.size) {
-                        var accY = 0f
-                        // 仅拦截垂直拖拽，保留水平滚动自由；同时消费事件避免 ModalBottomSheet 误触发下滑收起。
-                        detectVerticalDragGestures(
-                            onDragStart = { accY = 0f },
-                            onDragEnd = { accY = 0f },
-                            onDragCancel = { accY = 0f },
-                        ) { change, dragAmount ->
-                            change.consume()
-                            accY += dragAmount
-                            if (abs(accY) >= wheelStepPx) {
-                                val steps = (abs(accY) / wheelStepPx).toInt().coerceIn(1, 4)
-                                // 自然触屏方向：手指上滑 (accY < 0) 向下看内容 (+steps)；手指下滑 (accY > 0) 向上翻历史 (-steps)
-                                val delta = if (accY > 0f) -steps else steps
-                                accY += if (accY > 0f) -steps * wheelStepPx else steps * wheelStepPx
-                                val col = (change.position.x / charWidthPx).toInt().coerceIn(0, (effectiveCols - 1).coerceAtLeast(0))
-                                val row = (change.position.y / lineHeightPx).toInt().coerceIn(0, (rows.size - 1).coerceAtLeast(0))
-                                latestOnMouse(surfaceId, col, row, effectiveCols, rows.size.coerceAtLeast(1), "wheel", delta)
-                            }
-                        }
-                    }
-                    else -> Modifier
-                },
-            )
-            .padding(horizontal = ViewportPadH, vertical = ViewportPadV)
+                    SurfaceControlMode.Gamepad
+                }
+            },
+            onToggleFitWidth = { fitWidth = !fitWidth },
+            onToggleSound = onToggleSound,
+            onCopy = {
+                clipboard.copy(trimEmptyEdgeLines(rows).joinToString("\n") { chromeText(it) })
+                copiedFlash = true
+            },
+            onMinimize = onMinimize,
+            onClose = onClose,
+        )
 
-        // 当全高视口内容明显短于可用高度且不需要滚动时，内容居中展示而非在下方留出大片空洞感
-        val centerShortContent = useFullHeight && !needsVerticalScroll && rows.isNotEmpty() && rows.size < effectiveRows - 6
-        Box(
-            modifier = viewportModifier,
-            contentAlignment = if (centerShortContent) Alignment.Center else Alignment.TopStart,
-        ) {
-            if (rows.isEmpty()) {
-                Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = tr("等待扩展输出…", "Waiting for extension output…"),
-                        style = PiTheme.text.meta,
-                        color = palette.dim,
-                    )
-                }
-            } else if (rows.size > LAZY_SURFACE_THRESHOLD && !needsHorizontalScroll) {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    itemsIndexed(rows, key = { rowIndex, _ -> rowIndex }, contentType = { _, _ -> "surface_row" }) { rowIndex, line ->
-                        SurfaceGridRowItem(
-                            line = line,
-                            rowIndex = rowIndex,
-                            totalRows = rows.size,
-                            measuredCols = if (needsHorizontalScroll) maxOf(effectiveCols, maxContentCols) else effectiveCols,
-                            charWidthPx = charWidthPx,
-                            lineHeightPx = lineHeightPx,
-                            monoStyle = monoStyle,
-                            interactive = interactive,
-                            supportsMouse = supportsMouse,
-                            onMouseCell = { col, row, type ->
-                                latestOnMouse(surfaceId, col, row, effectiveCols, rows.size.coerceAtLeast(1), type, null)
-                            },
-                        )
-                    }
-                }
+        blocked?.takeIf { it.isNotBlank() }?.let { reason ->
+            SurfaceBlockedBanner(reason = reason, blockedKind = blockedKind)
+        }
+
+        SurfaceTerminalViewport(
+            surfaceId = surfaceId,
+            rows = rows,
+            maxContentCols = maxContentCols,
+            metrics = metrics,
+            monoStyle = monoStyle,
+            interactive = interactive,
+            supportsMouse = supportsMouse,
+            useFullHeight = useFullHeight,
+            swipeToArrowsEnabled = swipeToArrowsEnabled,
+            touchScrollEnabled = touchScrollEnabled,
+            onViewportMeasured = { w, h ->
+                viewportWidthPx = w
+                viewportHeightPx = h
+            },
+            onInput = onInput,
+            onMouse = onMouse,
+            modifier = if (useFullHeight) {
+                Modifier.fillMaxWidth().weight(1f, fill = true)
             } else {
-                val hScroll = rememberScrollState()
-                val vScroll = rememberScrollState()
-                val innerModifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (needsVerticalScroll) Modifier.verticalScroll(vScroll) else Modifier)
-                    .then(if (needsHorizontalScroll) Modifier.horizontalScroll(hScroll) else Modifier)
-                Column(modifier = innerModifier) {
-                    rows.forEachIndexed { rowIndex, line ->
-                        SurfaceGridRowItem(
-                            line = line,
-                            rowIndex = rowIndex,
-                            totalRows = rows.size,
-                            measuredCols = if (needsHorizontalScroll) maxOf(effectiveCols, maxContentCols) else effectiveCols,
-                            charWidthPx = charWidthPx,
-                            lineHeightPx = lineHeightPx,
-                            monoStyle = monoStyle,
-                            interactive = interactive,
-                            supportsMouse = supportsMouse,
-                            onMouseCell = { col, row, type ->
-                                latestOnMouse(surfaceId, col, row, effectiveCols, rows.size.coerceAtLeast(1), type, null)
-                            },
-                        )
-                    }
-                }
-            }
-        }
+                Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 440.dp)
+            },
+        )
 
-        // ---- 自动提取的组件快捷单键条（如 Chess 的 F flip / N new / G games / Q quit） ----
         if (quickShortcuts.isNotEmpty() && !padHidden) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                quickShortcuts.forEach { sc ->
-                    QuickLegendChip(
-                        shortcut = sc,
-                        onClick = { onInput(surfaceId, sc.sendData) },
-                    )
-                }
-            }
+            SurfaceShortcutBar(
+                shortcuts = quickShortcuts,
+                onShortcut = { sendData -> onInput(surfaceId, sendData) },
+            )
         }
 
-        // ---- 手机端操控坞（手柄模式 / 直通键盘模式） ----
         if (interactive) {
             if (supportsMouse && padHidden) {
                 Row(
@@ -1109,31 +808,392 @@ private fun SurfaceSheetBody(
 }
 
 @Composable
+private fun SurfaceSheetHeader(
+    title: String,
+    stackCount: Int,
+    interactive: Boolean,
+    effectiveCols: Int,
+    rowCount: Int,
+    touchScrollEnabled: Boolean,
+    swipeToArrowsEnabled: Boolean,
+    needsVerticalScroll: Boolean,
+    controlMode: SurfaceControlMode,
+    canToggleFitWidth: Boolean,
+    fitWidth: Boolean,
+    soundMuted: Boolean,
+    copiedFlash: Boolean,
+    onToggleControlMode: () -> Unit,
+    onToggleFitWidth: () -> Unit,
+    onToggleSound: () -> Unit,
+    onCopy: () -> Unit,
+    onMinimize: (() -> Unit)?,
+    onClose: () -> Unit,
+) {
+    val palette = PiTheme.palette
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(if (interactive) palette.accent else palette.dim),
+            )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = PiTheme.text.prose.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (stackCount > 1) {
+                    SurfaceMetaBadge(text = tr("${stackCount}层", "${stackCount}L"), tint = palette.accent)
+                }
+            }
+            val iconBtnShape = PiShapes.tag
+            if (onMinimize != null) {
+                PiIconTile(
+                    icon = PiIcons.Remove,
+                    modifier = Modifier.piClickable(
+                        role = Role.Button,
+                        onClickLabel = tr("最小化去对话", "Minimize to chat"),
+                        pressedScale = PiMotion.pressScaleStrong,
+                        haptic = PiHaptic.Tick,
+                        onClick = onMinimize,
+                    ),
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    tone = palette.muted,
+                    containerColor = surfaceKeyBg(palette),
+                    shape = iconBtnShape,
+                    contentDescription = tr("最小化", "Minimize"),
+                )
+            }
+            val closeLabel = tr("关闭", "Close")
+            PiIconTile(
+                icon = PiIcons.Close,
+                modifier = Modifier.piClickable(
+                    role = Role.Button,
+                    onClickLabel = closeLabel,
+                    pressedScale = PiMotion.pressScaleStrong,
+                    haptic = PiHaptic.Tick,
+                    onClick = onClose,
+                ),
+                size = 32.dp,
+                iconSize = 16.dp,
+                tone = palette.muted,
+                containerColor = surfaceKeyBg(palette),
+                shape = iconBtnShape,
+                contentDescription = closeLabel,
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = buildString {
+                    append("${effectiveCols}×${rowCount.coerceAtLeast(1)}")
+                    when {
+                        !interactive -> append(tr(" · 只读", " · Read-only"))
+                        touchScrollEnabled -> append(tr(" · 滑屏滚动", " · Touch scroll"))
+                        swipeToArrowsEnabled -> append(tr(" · 滑屏操控", " · Swipe"))
+                        needsVerticalScroll -> append(tr(" · 可滑动", " · Scroll"))
+                        else -> append(tr(" · 交互", " · Active"))
+                    }
+                },
+                style = PiTheme.text.monoSmall,
+                color = palette.dim,
+                maxLines = 1,
+                modifier = Modifier.padding(end = 2.dp),
+            )
+            if (interactive) {
+                SurfaceToolbarPill(
+                    label = if (controlMode == SurfaceControlMode.Gamepad) tr("键盘", "Keys") else tr("手柄", "Pad"),
+                    active = controlMode == SurfaceControlMode.Keyboard,
+                    onClick = onToggleControlMode,
+                )
+            }
+            if (canToggleFitWidth) {
+                SurfaceToolbarPill(
+                    label = if (fitWidth) tr("原字号", "1:1") else tr("适配", "Fit"),
+                    active = !fitWidth,
+                    onClick = onToggleFitWidth,
+                )
+            }
+            SurfaceToolbarPill(
+                label = if (soundMuted) tr("已静音", "Muted") else tr("提示音", "Bell"),
+                active = soundMuted,
+                leadingIcon = if (soundMuted) PiIcons.VolumeOff else PiIcons.VolumeUp,
+                onClick = onToggleSound,
+            )
+            if (rowCount > 0) {
+                SurfaceToolbarPill(
+                    label = if (copiedFlash) tr("已复制", "Copied") else tr("复制文本", "Copy"),
+                    active = copiedFlash,
+                    leadingIcon = if (copiedFlash) PiIcons.Check else PiIcons.Copy,
+                    onClick = onCopy,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SurfaceBlockedBanner(
+    reason: String,
+    blockedKind: String?,
+) {
+    val palette = PiTheme.palette
+    val isWaiting = blockedKind == "dialog" || blockedKind == "waiting" || blockedKind == "input"
+    val bannerTint = if (isWaiting) palette.accent else palette.warning
+    val bannerIcon = if (isWaiting) PiIcons.Hourglass else PiIcons.Warning
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .piSurface(
+                depth = PiDepth.Flat,
+                shape = PiShapes.card,
+                containerColor = palette.infoBg,
+                borderColor = bannerTint.copy(alpha = 0.42f),
+            )
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PiIcon(
+            icon = bannerIcon,
+            size = PiIconSize.Inline,
+            tint = bannerTint,
+            contentDescription = null,
+        )
+        Text(
+            text = reason,
+            style = PiTheme.text.meta,
+            color = palette.text,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun SurfaceTerminalViewport(
+    surfaceId: String,
+    rows: List<String>,
+    maxContentCols: Int,
+    metrics: SurfaceViewportMetrics,
+    monoStyle: TextStyle,
+    interactive: Boolean,
+    supportsMouse: Boolean,
+    useFullHeight: Boolean,
+    swipeToArrowsEnabled: Boolean,
+    touchScrollEnabled: Boolean,
+    onViewportMeasured: (widthPx: Int, heightPx: Int) -> Unit,
+    onInput: (surfaceId: String, data: String) -> Unit,
+    onMouse: (surfaceId: String, x: Int, y: Int, width: Int, height: Int, type: String, wheelDelta: Int?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = PiTheme.palette
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val latestOnInput by rememberUpdatedState(onInput)
+    val latestOnMouse by rememberUpdatedState(onMouse)
+    val latestMetrics by rememberUpdatedState(metrics)
+    val latestRowCount by rememberUpdatedState(rows.size)
+
+    val swipeStepPx = with(density) { 28.dp.toPx() }
+    val wheelStepPx = with(density) { 18.dp.toPx() }
+    val gestureModifier = when {
+        swipeToArrowsEnabled -> Modifier.pointerInput(surfaceId, swipeStepPx.toInt()) {
+            var accX = 0f
+            var accY = 0f
+            detectDragGestures(
+                onDragStart = { accX = 0f; accY = 0f },
+                onDragEnd = { accX = 0f; accY = 0f },
+                onDragCancel = { accX = 0f; accY = 0f },
+            ) { change, dragAmount ->
+                change.consume()
+                accX += dragAmount.x
+                accY += dragAmount.y
+                while (abs(accX) >= swipeStepPx || abs(accY) >= swipeStepPx) {
+                    if (abs(accX) >= abs(accY)) {
+                        val key = if (accX > 0f) SurfaceKeys.RIGHT else SurfaceKeys.LEFT
+                        accX += if (accX > 0f) -swipeStepPx else swipeStepPx
+                        accY *= 0.35f
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        latestOnInput(surfaceId, key)
+                    } else {
+                        val key = if (accY > 0f) SurfaceKeys.DOWN else SurfaceKeys.UP
+                        accY += if (accY > 0f) -swipeStepPx else swipeStepPx
+                        accX *= 0.35f
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        latestOnInput(surfaceId, key)
+                    }
+                }
+            }
+        }
+        touchScrollEnabled -> Modifier.pointerInput(surfaceId, wheelStepPx.toInt()) {
+            var accY = 0f
+            detectVerticalDragGestures(
+                onDragStart = { accY = 0f },
+                onDragEnd = { accY = 0f },
+                onDragCancel = { accY = 0f },
+            ) { change, dragAmount ->
+                change.consume()
+                accY += dragAmount
+                if (abs(accY) >= wheelStepPx) {
+                    val steps = (abs(accY) / wheelStepPx).toInt().coerceIn(1, 4)
+                    val delta = if (accY > 0f) -steps else steps
+                    accY += if (accY > 0f) -steps * wheelStepPx else steps * wheelStepPx
+                    val m = latestMetrics
+                    val rc = latestRowCount
+                    val col = (change.position.x / m.charWidthPx).toInt().coerceIn(0, (m.effectiveCols - 1).coerceAtLeast(0))
+                    val row = (change.position.y / m.lineHeightPx).toInt().coerceIn(0, (rc - 1).coerceAtLeast(0))
+                    latestOnMouse(surfaceId, col, row, m.effectiveCols, rc.coerceAtLeast(1), "wheel", delta)
+                }
+            }
+        }
+        else -> Modifier
+    }
+
+    val viewportModifier = modifier
+        .piSurface(
+            depth = PiDepth.Flat,
+            shape = PiShapes.chip,
+            containerColor = surfaceWellBg(palette),
+            borderColor = palette.borderMuted.copy(alpha = 0.45f),
+        )
+        .nestedScroll(ViewportScrollAbsorber)
+        .onSizeChanged { size -> onViewportMeasured(size.width, size.height) }
+        .then(gestureModifier)
+        .padding(horizontal = ViewportPadH, vertical = ViewportPadV)
+
+    val centerShortContent = useFullHeight && !metrics.needsVerticalScroll && rows.isNotEmpty() && rows.size < metrics.effectiveRows - 6
+    val rowMeasuredCols = if (metrics.needsHorizontalScroll) maxOf(metrics.effectiveCols, maxContentCols) else metrics.effectiveCols
+
+    Box(
+        modifier = viewportModifier,
+        contentAlignment = if (centerShortContent) Alignment.Center else Alignment.TopStart,
+    ) {
+        if (rows.isEmpty()) {
+            Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    text = tr("等待扩展输出…", "Waiting for extension output…"),
+                    style = PiTheme.text.meta,
+                    color = palette.dim,
+                )
+            }
+        } else if (rows.size > LAZY_SURFACE_THRESHOLD && !metrics.needsHorizontalScroll) {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                itemsIndexed(rows, key = { rowIndex, _ -> rowIndex }, contentType = { _, _ -> "surface_row" }) { rowIndex, line ->
+                    SurfaceGridRowItem(
+                        line = line,
+                        rowIndex = rowIndex,
+                        measuredCols = rowMeasuredCols,
+                        charWidthPx = metrics.charWidthPx,
+                        lineHeightPx = metrics.lineHeightPx,
+                        monoStyle = monoStyle,
+                        interactive = interactive,
+                        supportsMouse = supportsMouse,
+                        onMouseCell = { col, row, type ->
+                            latestOnMouse(surfaceId, col, row, metrics.effectiveCols, rows.size.coerceAtLeast(1), type, null)
+                        },
+                    )
+                }
+            }
+        } else {
+            val hScroll = rememberScrollState()
+            val vScroll = rememberScrollState()
+            val innerModifier = Modifier
+                .fillMaxWidth()
+                .then(if (metrics.needsVerticalScroll) Modifier.verticalScroll(vScroll) else Modifier)
+                .then(if (metrics.needsHorizontalScroll) Modifier.horizontalScroll(hScroll) else Modifier)
+            Column(modifier = innerModifier) {
+                rows.forEachIndexed { rowIndex, line ->
+                    SurfaceGridRowItem(
+                        line = line,
+                        rowIndex = rowIndex,
+                        measuredCols = rowMeasuredCols,
+                        charWidthPx = metrics.charWidthPx,
+                        lineHeightPx = metrics.lineHeightPx,
+                        monoStyle = monoStyle,
+                        interactive = interactive,
+                        supportsMouse = supportsMouse,
+                        onMouseCell = { col, row, type ->
+                            latestOnMouse(surfaceId, col, row, metrics.effectiveCols, rows.size.coerceAtLeast(1), type, null)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SurfaceShortcutBar(
+    shortcuts: List<SurfaceQuickShortcut>,
+    onShortcut: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        shortcuts.forEach { sc ->
+            QuickLegendChip(
+                shortcut = sc,
+                onClick = { onShortcut(sc.sendData) },
+            )
+        }
+    }
+}
+@Composable
 private fun SurfaceGridRowItem(
     line: String,
     rowIndex: Int,
-    totalRows: Int,
     measuredCols: Int,
     charWidthPx: Float,
     lineHeightPx: Float,
-    monoStyle: androidx.compose.ui.text.TextStyle,
+    monoStyle: TextStyle,
     interactive: Boolean,
     supportsMouse: Boolean,
     onMouseCell: (col: Int, row: Int, type: String) -> Unit,
 ) {
+    val latestCols by rememberUpdatedState(measuredCols)
+    val latestCharWidthPx by rememberUpdatedState(charWidthPx)
+    val latestOnMouseCell by rememberUpdatedState(onMouseCell)
     val tapModifier = if (interactive && supportsMouse) {
         Modifier
             .fillMaxWidth()
-            .pointerInput(rowIndex, measuredCols, charWidthPx, totalRows) {
+            .pointerInput(rowIndex) {
                 detectTapGestures(
                     onPress = { offset ->
-                        val col = (offset.x / charWidthPx).toInt().coerceIn(0, (measuredCols - 1).coerceAtLeast(0))
-                        onMouseCell(col, rowIndex, "press")
+                        val safeCw = latestCharWidthPx.coerceAtLeast(1f)
+                        val col = (offset.x / safeCw).toInt().coerceIn(0, (latestCols - 1).coerceAtLeast(0))
+                        latestOnMouseCell(col, rowIndex, "press")
                         val released = tryAwaitRelease()
                         if (released) {
-                            onMouseCell(col, rowIndex, "click")
+                            latestOnMouseCell(col, rowIndex, "click")
                         }
-                        onMouseCell(col, rowIndex, "release")
+                        latestOnMouseCell(col, rowIndex, "release")
                     },
                 )
             }
@@ -2001,11 +2061,7 @@ private const val LIVE_SENTINEL = "\u200B"
 private val SurfaceSidePadding = 12.dp
 private val ViewportPadH = 8.dp
 private val ViewportPadV = 6.dp
-private const val STANDARD_TERMINAL_COLS = 80
-private const val MAX_AUTO_FIT_COLS = 120
-private const val MIN_FIT_SCALE = 0.48f
 private const val COMPACT_OVERLAY_MAX_ROWS = 28
-private const val COMPACT_VIEWPORT_SCROLL_ROWS = 24
 private const val LAZY_SURFACE_THRESHOLD = 48
 private const val KEY_REPEAT_INITIAL_MS = 220L
 private const val KEY_REPEAT_INTERVAL_MS = 65L
