@@ -338,13 +338,136 @@ class StudioVideoDomBridgeTest {
         assertEquals(0.7071f, out.mask2[0], 1e-4f)
         assertEquals(0f, out.mask2[2], 1e-5f)
 
-        // Clearing back to identity must reset mask0, mask1, and mask2
+        // Clearing back to identity must reset mask0, mask1, mask2, and maskInv0..2
         StudioVideoDomBridge.parseVideoTransformPayloadInto("I", 1080, out)
         assertEquals(StudioVideoDomBridge.MASK_NONE, out.maskType)
         assertEquals(0f, out.mask0[0], 1e-5f)
         assertEquals(0f, out.mask1[3], 1e-5f)
         assertEquals(1f, out.mask2[0], 1e-5f)
         assertEquals(1f, out.mask2[3], 1e-5f)
+        assertEquals(1f, out.maskInv0[0], 1e-5f)
+        assertEquals(1f, out.maskInv1[1], 1e-5f)
+        assertEquals(1f, out.maskInv2[2], 1e-5f)
+    }
+
+    @Test
+    fun `computeSeparableGaussianPlan conserves energy and pyramids large blur radii`() {
+        val small = StudioGpuEffects.computeSeparableGaussianPlan(2.0f, 1920, 1080)
+        assertEquals(0, small.downsampleSteps)
+        assertEquals(1920, small.workWidth)
+        assertEquals(1080, small.workHeight)
+        assertEquals(2.0f, small.effSigma, 1e-4f)
+        val smallSum = small.w0 + 2f * (small.weights0.sum() + small.weights1.sum())
+        assertEquals(1.0f, smallSum, 1e-4f)
+        assertTrue(small.pairCount in 2..6)
+
+        val large = StudioGpuEffects.computeSeparableGaussianPlan(64.0f, 1920, 1080)
+        assertTrue("Large blur should downsample pyramid", large.downsampleSteps >= 4)
+        assertTrue("Effective sigma must stay <= 4.5 for 13-tap 3-sigma coverage", large.effSigma <= 4.5f)
+        val largeSum = large.w0 + 2f * (large.weights0.sum() + large.weights1.sum())
+        assertEquals(1.0f, largeSum, 1e-4f)
+
+        val extreme = StudioGpuEffects.computeSeparableGaussianPlan(256.0f, 1920, 1080)
+        assertEquals(6, extreme.downsampleSteps)
+        assertTrue(extreme.workWidth >= 16 && extreme.workHeight >= 16)
+        assertTrue(extreme.effSigma <= 4.5f)
+        val extSum = extreme.w0 + 2f * (extreme.weights0.sum() + extreme.weights1.sum())
+        assertEquals(1.0f, extSum, 1e-4f)
+    }
+
+    @Test
+    fun `3D projective shapes and 10-vertex star polygon preserve full homography and pad to 16 vertices`() {
+        val out = StudioVideoDomBridge.VideoGpuTransformState.mutableIdentity()
+
+        // 10-vertex 5-point star with non-affine projective row (0.12, -0.05, 1.0)
+        val starVerts = "0.5,0.0,0.61,0.35,0.98,0.35,0.68,0.57,0.79,0.91,0.5,0.7,0.21,0.91,0.32,0.57,0.02,0.35,0.39,0.35"
+        val starPayload = "I~1~I~I~P3:1.2,0.1,-0.1,0.05,1.1,-0.05,0.12,-0.05,1.0,1.77778,$starVerts~~0~"
+        StudioVideoDomBridge.parseVideoTransformPayloadInto(starPayload, 1080, out)
+        assertEquals(StudioVideoDomBridge.SHAPE_POLYGON, out.shapeType)
+        assertEquals(10f, out.clipShape[0], 1e-5f)
+        assertEquals(1.2f, out.clipInv0[0], 1e-5f)
+        assertEquals(0.12f, out.clipInv2[0], 1e-5f)
+        assertEquals(-0.05f, out.clipInv2[1], 1e-5f)
+        assertEquals(1.0f, out.clipInv2[2], 1e-5f)
+        assertEquals(1.77778f, out.clipInv1[3], 1e-4f)
+        // Check 10th vertex (index 9: 0.39, 0.35) is preserved without truncation
+        assertEquals(0.39f, out.polyPts[18], 1e-5f)
+        assertEquals(0.35f, out.polyPts[19], 1e-5f)
+        // Padded slots 10..15 equal v0 (0.5, 0.0)
+        for (vi in 10 until StudioVideoDomBridge.MAX_POLYGON_VERTICES) {
+            assertEquals(0.5f, out.polyPts[vi * 2], 1e-5f)
+            assertEquals(0.0f, out.polyPts[vi * 2 + 1], 1e-5f)
+        }
+
+        // 3D projective ellipse (e.g. border-radius: 50% on 16:9 under perspective)
+        val ellPayload = "I~1~I~I~C3:2,0,-0.5,0,2,-0.5,0.1,0,1,1.77778,0.5,0.5,0.5,0.5~~0~"
+        StudioVideoDomBridge.parseVideoTransformPayloadInto(ellPayload, 1080, out)
+        assertEquals(StudioVideoDomBridge.SHAPE_ELLIPSE, out.shapeType)
+        assertEquals(0.1f, out.clipInv2[0], 1e-5f)
+        assertEquals(0.5f, out.clipShape[2], 1e-5f)
+        assertEquals(0.5f, out.clipShape[3], 1e-5f)
+
+        // Resetting back to identity clears clipInv0..2
+        StudioVideoDomBridge.parseVideoTransformPayloadInto("", 1080, out)
+        assertEquals(StudioVideoDomBridge.SHAPE_NONE, out.shapeType)
+        assertEquals(1f, out.clipInv0[0], 1e-5f)
+        assertEquals(0f, out.clipInv2[0], 1e-5f)
+        assertEquals(1f, out.clipInv2[2], 1e-5f)
+    }
+
+    @Test
+    fun `element-local radial, conic, and PiP linear masks parse @invH homography accurately`() {
+        val out = StudioVideoDomBridge.VideoGpuTransformState.mutableIdentity()
+
+        // PiP bottom-right 50% box linear mask with element-local @invH
+        StudioVideoDomBridge.parseVideoTransformPayloadInto(
+            "I~1~I~I~~L:0,1,0,0.5,0,1,1,0@2,0,-1,0,2,-1,0,0,1~0~",
+            1080,
+            out,
+        )
+        assertEquals(StudioVideoDomBridge.MASK_LINEAR, out.maskType)
+        assertEquals(2f, out.maskInv0[0], 1e-5f)
+        assertEquals(-1f, out.maskInv0[2], 1e-5f)
+        assertEquals(2f, out.maskInv1[1], 1e-5f)
+        assertEquals(-1f, out.maskInv1[2], 1e-5f)
+        assertEquals(3f, out.mask1[3], 1e-5f)
+
+        // W3C circle closest-side radial mask on 16:9 box (E:)
+        StudioVideoDomBridge.parseVideoTransformPayloadInto(
+            "I~1~I~I~~E:0.5,0.5,3.55556,2,0,1,1,0@I~0~",
+            1080,
+            out,
+        )
+        assertEquals(StudioVideoDomBridge.MASK_RADIAL_LOCAL, out.maskType)
+        assertEquals(3f, out.mask0[0], 1e-5f)
+        assertEquals(3.55556f, out.maskInv0[3], 1e-4f) // invRx
+        assertEquals(2f, out.maskInv1[3], 1e-4f) // invRy
+        assertEquals(1f, out.maskInv0[0], 1e-5f) // @I resets invH to identity
+
+        // W3C conic-gradient mask (C:) with startRad = pi/2 and aspect = 16/9
+        StudioVideoDomBridge.parseVideoTransformPayloadInto(
+            "I~1~I~I~~C:0.5,0.5,1.5708,1.77778,0,0.5,0,1,1,0@I~0~",
+            1080,
+            out,
+        )
+        assertEquals(StudioVideoDomBridge.MASK_CONIC, out.maskType)
+        assertEquals(4f, out.mask0[0], 1e-5f)
+        assertEquals(1.5708f, out.maskInv0[3], 1e-4f) // startRad
+        assertEquals(1.77778f, out.maskInv1[3], 1e-4f) // aspect
+        assertEquals(3f, out.mask1[3], 1e-5f) // 3 stops
+        assertEquals(1f, out.mask2[0], 1e-5f) // s2
+        assertEquals(0f, out.mask2[2], 1e-5f) // a2
+    }
+
+    @Test
+    fun `compileCssFilterChain supports high blur up to 256px and high brightness up to 16x`() {
+        val heavy = StudioVideoDomBridge.compileCssFilterChain("blur(120px) brightness(12) contrast(8) saturate(10)")
+        assertEquals(120f, heavy.blurPx, 1e-4f)
+        assertFalse(heavy.isIdentity)
+
+        val clamped = StudioVideoDomBridge.compileCssFilterChain("blur(999px) brightness(99)")
+        assertEquals(256f, clamped.blurPx, 1e-4f)
     }
 }
+
 

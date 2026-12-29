@@ -15,17 +15,17 @@ import kotlin.math.sin
  * - 3x3 projective homography (`transform`, W3C Level 2 `translate`/`rotate`/`scale`, `perspective`,
  *   `perspective-origin`, `object-fit`/`object-position`, and `backface-visibility: hidden`)
  * - Screen-space `overflow: hidden/clip` intersection + 4-corner independent `border-radius` SDF
- * - Local-space rotated/shaped `clip-path` (`inset`, `xywh`, `rect`, `circle`, `ellipse`, `polygon` <= 8 verts)
+ * - Local-space 3D-projective `clip-path` (`inset`, `xywh`, `rect`, `circle`, `ellipse`, `polygon` <= 16 verts)
  * - W3C Filter Effects Level 1 (`brightness`, `contrast`, `saturate`, `grayscale`, `sepia`,
- *   `hue-rotate`, `invert`, `opacity`, `blur`) with LRU compilation cache
- * - Multi-stop `mask-image` (`linear-gradient` / `radial-gradient`, up to 4 stops) feathering
+ *   `hue-rotate`, `invert`, `opacity`, `blur` up to 256px) with LRU compilation cache
+ * - Local-space 3D-projective multi-stop `mask-image` (`linear-gradient` / `radial-gradient` / `conic-gradient`, up to 4 stops)
  * - W3C separable `mix-blend-mode` compositing against the video backdrop color (`uVideoBgAndMeta.rgb`)
  */
 internal object StudioVideoDomBridge {
 
     private const val EPS = 1e-5
     private const val FILTER_CACHE_MAX = 32
-    internal const val MAX_POLYGON_VERTICES = 8
+    internal const val MAX_POLYGON_VERTICES = 16
 
     internal const val SHAPE_NONE = 0
     internal const val SHAPE_ROUNDED_RECT = 1
@@ -35,6 +35,8 @@ internal object StudioVideoDomBridge {
     internal const val MASK_NONE = 0
     internal const val MASK_LINEAR = 1
     internal const val MASK_RADIAL = 2
+    internal const val MASK_RADIAL_LOCAL = 3
+    internal const val MASK_CONIC = 4
 
     private val FILTER_FUNC_REGEX = Regex("""([a-z-]+)\s*\(([^)]*)\)""", RegexOption.IGNORE_CASE)
     private val INLINE_VIDEO_STYLE_REGEX = Regex(
@@ -87,14 +89,18 @@ internal object StudioVideoDomBridge {
         var invRow2: FloatArray,      // (h20, h21, h22, blendMode)
         var clipRect: FloatArray,     // (clipL, clipT, clipR, clipB) in DOM UV [0..1]
         var clipRadii: FloatArray,    // (rTR, rBR, rTL, rBL) normalized by renderH (IQ sdRoundedBox order)
-        var clipLocal0: FloatArray,   // (La, Lb, Lc, Ld) 2x2 local inverse of nearest shaped/rotated clip node
-        var clipLocal1: FloatArray,   // (Le, Lf, shapeType, shapeAspect)
+        var clipInv0: FloatArray,     // (c00, c01, c02, shapeType) 3x3 projective local inverse row 0
+        var clipInv1: FloatArray,     // (c10, c11, c12, shapeAspect) 3x3 projective local inverse row 1
+        var clipInv2: FloatArray,     // (c20, c21, c22, 0) 3x3 projective local inverse row 2
         var clipShape: FloatArray,    // rect:(l,t,r,b) | ellipse:(cx,cy,rx,ry) | poly:(count,0,0,0)
         var clipShapeRadii: FloatArray, // local rounded-rect 4 corners (rTR, rBR, rTL, rBL) normalized by clipBoxH
-        var polyPts: FloatArray,      // 16 floats = 8 (x,y) vertices packed into 4 vec4s
+        var polyPts: FloatArray,      // 32 floats = 16 (x,y) vertices packed into 8 vec4s
         var mask0: FloatArray,        // (maskType, dx/cx, dy/cy, s0/r0)
         var mask1: FloatArray,        // (s1/r1, a0, a1, stopCount)
         var mask2: FloatArray,        // (s2/r2, s3/r3, a2, a3)
+        var maskInv0: FloatArray,     // (m00, m01, m02, extra0: invRx | startRad)
+        var maskInv1: FloatArray,     // (m10, m11, m12, extra1: invRy | aspect)
+        var maskInv2: FloatArray,     // (m20, m21, m22, 0)
         var colorRow0: FloatArray,    // (m00, m01, m02, t0)
         var colorRow1: FloatArray,    // (m10, m11, m12, t1)
         var colorRow2: FloatArray,    // (m20, m21, m22, t2)
@@ -113,14 +119,18 @@ internal object StudioVideoDomBridge {
                 invRow2 = floatArrayOf(0f, 0f, 1f, 0f),
                 clipRect = floatArrayOf(0f, 0f, 1f, 1f),
                 clipRadii = floatArrayOf(0f, 0f, 0f, 0f),
-                clipLocal0 = floatArrayOf(1f, 0f, 0f, 1f),
-                clipLocal1 = floatArrayOf(0f, 0f, 0f, 1f),
+                clipInv0 = floatArrayOf(1f, 0f, 0f, 0f),
+                clipInv1 = floatArrayOf(0f, 1f, 0f, 1f),
+                clipInv2 = floatArrayOf(0f, 0f, 1f, 0f),
                 clipShape = floatArrayOf(0f, 0f, 1f, 1f),
                 clipShapeRadii = floatArrayOf(0f, 0f, 0f, 0f),
                 polyPts = FloatArray(MAX_POLYGON_VERTICES * 2),
                 mask0 = floatArrayOf(0f, 0f, 0f, 0f),
                 mask1 = floatArrayOf(1f, 1f, 1f, 0f),
                 mask2 = floatArrayOf(1f, 1f, 1f, 1f),
+                maskInv0 = floatArrayOf(1f, 0f, 0f, 1f),
+                maskInv1 = floatArrayOf(0f, 1f, 0f, 1f),
+                maskInv2 = floatArrayOf(0f, 0f, 1f, 0f),
                 colorRow0 = floatArrayOf(1f, 0f, 0f, 0f),
                 colorRow1 = floatArrayOf(0f, 1f, 0f, 0f),
                 colorRow2 = floatArrayOf(0f, 0f, 1f, 0f),
@@ -140,14 +150,18 @@ internal object StudioVideoDomBridge {
                 invRow2 = floatArrayOf(0f, 0f, 1f, 0f),
                 clipRect = floatArrayOf(0f, 0f, 1f, 1f),
                 clipRadii = floatArrayOf(0f, 0f, 0f, 0f),
-                clipLocal0 = floatArrayOf(1f, 0f, 0f, 1f),
-                clipLocal1 = floatArrayOf(0f, 0f, 0f, 1f),
+                clipInv0 = floatArrayOf(1f, 0f, 0f, 0f),
+                clipInv1 = floatArrayOf(0f, 1f, 0f, 1f),
+                clipInv2 = floatArrayOf(0f, 0f, 1f, 0f),
                 clipShape = floatArrayOf(0f, 0f, 1f, 1f),
                 clipShapeRadii = floatArrayOf(0f, 0f, 0f, 0f),
                 polyPts = FloatArray(MAX_POLYGON_VERTICES * 2),
                 mask0 = floatArrayOf(0f, 0f, 0f, 0f),
                 mask1 = floatArrayOf(1f, 1f, 1f, 0f),
                 mask2 = floatArrayOf(1f, 1f, 1f, 1f),
+                maskInv0 = floatArrayOf(1f, 0f, 0f, 1f),
+                maskInv1 = floatArrayOf(0f, 1f, 0f, 1f),
+                maskInv2 = floatArrayOf(0f, 0f, 1f, 0f),
                 colorRow0 = floatArrayOf(1f, 0f, 0f, 0f),
                 colorRow1 = floatArrayOf(0f, 1f, 0f, 0f),
                 colorRow2 = floatArrayOf(0f, 0f, 1f, 0f),
@@ -279,7 +293,7 @@ internal object StudioVideoDomBridge {
             val arg = match.groupValues[2].trim()
             val fnMat: DoubleArray? = when (fn) {
                 "brightness" -> {
-                    val v = parseCssNumber(arg, 1.0).coerceIn(0.0, 8.0)
+                    val v = parseCssNumber(arg, 1.0).coerceIn(0.0, 16.0)
                     doubleArrayOf(
                         v, 0.0, 0.0, 0.0,
                         0.0, v, 0.0, 0.0,
@@ -287,7 +301,7 @@ internal object StudioVideoDomBridge {
                     )
                 }
                 "contrast" -> {
-                    val v = parseCssNumber(arg, 1.0).coerceIn(0.0, 8.0)
+                    val v = parseCssNumber(arg, 1.0).coerceIn(0.0, 16.0)
                     val t = 0.5 * (1.0 - v)
                     doubleArrayOf(
                         v, 0.0, 0.0, t,
@@ -296,7 +310,7 @@ internal object StudioVideoDomBridge {
                     )
                 }
                 "saturate" -> {
-                    val s = parseCssNumber(arg, 1.0).coerceIn(0.0, 8.0)
+                    val s = parseCssNumber(arg, 1.0).coerceIn(0.0, 16.0)
                     doubleArrayOf(
                         0.2126 + 0.7874 * s, 0.7152 - 0.7152 * s, 0.0722 - 0.0722 * s, 0.0,
                         0.2126 - 0.2126 * s, 0.7152 + 0.2848 * s, 0.0722 - 0.0722 * s, 0.0,
@@ -345,7 +359,7 @@ internal object StudioVideoDomBridge {
                     null
                 }
                 "blur" -> {
-                    blurPx = (blurPx + parseCssPx(arg).coerceIn(0.0, 64.0)).coerceIn(0.0, 64.0)
+                    blurPx = (blurPx + parseCssPx(arg).coerceIn(0.0, 256.0)).coerceIn(0.0, 256.0)
                     null
                 }
                 else -> null
@@ -406,13 +420,17 @@ internal object StudioVideoDomBridge {
             out.invRow2[0] = 0f; out.invRow2[1] = 0f; out.invRow2[2] = 1f; out.invRow2[3] = 0f
             out.clipRect[0] = 0f; out.clipRect[1] = 0f; out.clipRect[2] = 1f; out.clipRect[3] = 1f
             out.clipRadii[0] = 0f; out.clipRadii[1] = 0f; out.clipRadii[2] = 0f; out.clipRadii[3] = 0f
-            out.clipLocal0[0] = 1f; out.clipLocal0[1] = 0f; out.clipLocal0[2] = 0f; out.clipLocal0[3] = 1f
-            out.clipLocal1[0] = 0f; out.clipLocal1[1] = 0f; out.clipLocal1[2] = 0f; out.clipLocal1[3] = 1f
+            out.clipInv0[0] = 1f; out.clipInv0[1] = 0f; out.clipInv0[2] = 0f; out.clipInv0[3] = 0f
+            out.clipInv1[0] = 0f; out.clipInv1[1] = 1f; out.clipInv1[2] = 0f; out.clipInv1[3] = 1f
+            out.clipInv2[0] = 0f; out.clipInv2[1] = 0f; out.clipInv2[2] = 1f; out.clipInv2[3] = 0f
             out.clipShape[0] = 0f; out.clipShape[1] = 0f; out.clipShape[2] = 1f; out.clipShape[3] = 1f
             out.clipShapeRadii[0] = 0f; out.clipShapeRadii[1] = 0f; out.clipShapeRadii[2] = 0f; out.clipShapeRadii[3] = 0f
             out.mask0[0] = 0f; out.mask0[1] = 0f; out.mask0[2] = 0f; out.mask0[3] = 0f
             out.mask1[0] = 1f; out.mask1[1] = 1f; out.mask1[2] = 1f; out.mask1[3] = 0f
             out.mask2[0] = 1f; out.mask2[1] = 1f; out.mask2[2] = 1f; out.mask2[3] = 1f
+            out.maskInv0[0] = 1f; out.maskInv0[1] = 0f; out.maskInv0[2] = 0f; out.maskInv0[3] = 1f
+            out.maskInv1[0] = 0f; out.maskInv1[1] = 1f; out.maskInv1[2] = 0f; out.maskInv1[3] = 1f
+            out.maskInv2[0] = 0f; out.maskInv2[1] = 0f; out.maskInv2[2] = 1f; out.maskInv2[3] = 0f
             out.colorRow0[0] = 1f; out.colorRow0[1] = 0f; out.colorRow0[2] = 0f; out.colorRow0[3] = 0f
             out.colorRow1[0] = 0f; out.colorRow1[1] = 1f; out.colorRow1[2] = 0f; out.colorRow1[3] = 0f
             out.colorRow2[0] = 0f; out.colorRow2[1] = 0f; out.colorRow2[2] = 1f; out.colorRow2[3] = 0f
@@ -521,51 +539,73 @@ internal object StudioVideoDomBridge {
             }
         }
 
-        // Local-space clip shape (immune to rotation/3D bounding-box inflation)
+        // Local-space 3D-projective clip shape (immune to rotation and 3D perspective distortion)
         var shapeType = SHAPE_NONE
-        out.clipLocal0[0] = 1f; out.clipLocal0[1] = 0f; out.clipLocal0[2] = 0f; out.clipLocal0[3] = 1f
-        out.clipLocal1[0] = 0f; out.clipLocal1[1] = 0f; out.clipLocal1[2] = 0f; out.clipLocal1[3] = 1f
+        out.clipInv0[0] = 1f; out.clipInv0[1] = 0f; out.clipInv0[2] = 0f; out.clipInv0[3] = 0f
+        out.clipInv1[0] = 0f; out.clipInv1[1] = 1f; out.clipInv1[2] = 0f; out.clipInv1[3] = 1f
+        out.clipInv2[0] = 0f; out.clipInv2[1] = 0f; out.clipInv2[2] = 1f; out.clipInv2[3] = 0f
         out.clipShape[0] = 0f; out.clipShape[1] = 0f; out.clipShape[2] = 1f; out.clipShape[3] = 1f
         out.clipShapeRadii[0] = 0f; out.clipShapeRadii[1] = 0f; out.clipShapeRadii[2] = 0f; out.clipShapeRadii[3] = 0f
         val shapeToken = parts.getOrNull(4)?.trim().orEmpty()
-        if (shapeToken.length >= 2 && shapeToken[1] == ':') {
+        val isProjShape = shapeToken.length >= 3 && shapeToken[1] == '3' && shapeToken[2] == ':'
+        val isLegacyShape = !isProjShape && shapeToken.length >= 2 && shapeToken[1] == ':'
+        if (isProjShape || isLegacyShape) {
             val kind = shapeToken[0]
-            val sv = shapeToken.substring(2).split(',')
-            if (sv.size >= 7) {
-                out.clipLocal0[0] = parseFloatSafe(sv[0], 1f)
-                out.clipLocal0[1] = parseFloatSafe(sv[1], 0f)
-                out.clipLocal0[2] = parseFloatSafe(sv[2], 0f)
-                out.clipLocal0[3] = parseFloatSafe(sv[3], 1f)
-                out.clipLocal1[0] = parseFloatSafe(sv[4], 0f)
-                out.clipLocal1[1] = parseFloatSafe(sv[5], 0f)
-                val shapeAspect = parseFloatSafe(sv[6], 1f).coerceIn(0.05f, 20f)
+            val sv = shapeToken.substring(if (isProjShape) 3 else 2).split(',')
+            val dataIdx = if (isProjShape) 10 else 7
+            if (sv.size >= dataIdx) {
+                val shapeAspect: Float
+                if (isProjShape) {
+                    out.clipInv0[0] = parseFloatSafe(sv[0], 1f)
+                    out.clipInv0[1] = parseFloatSafe(sv[1], 0f)
+                    out.clipInv0[2] = parseFloatSafe(sv[2], 0f)
+                    out.clipInv1[0] = parseFloatSafe(sv[3], 0f)
+                    out.clipInv1[1] = parseFloatSafe(sv[4], 1f)
+                    out.clipInv1[2] = parseFloatSafe(sv[5], 0f)
+                    out.clipInv2[0] = parseFloatSafe(sv[6], 0f)
+                    out.clipInv2[1] = parseFloatSafe(sv[7], 0f)
+                    out.clipInv2[2] = parseFloatSafe(sv[8], 1f)
+                    shapeAspect = parseFloatSafe(sv[9], 1f).coerceIn(0.05f, 20f)
+                } else {
+                    // Legacy 2D affine format: (La, Lb, Lc, Ld, Le, Lf, sAsp) where ql.x=La*u+Lc*v+Le, ql.y=Lb*u+Ld*v+Lf
+                    out.clipInv0[0] = parseFloatSafe(sv[0], 1f)
+                    out.clipInv0[1] = parseFloatSafe(sv[2], 0f)
+                    out.clipInv0[2] = parseFloatSafe(sv[4], 0f)
+                    out.clipInv1[0] = parseFloatSafe(sv[1], 0f)
+                    out.clipInv1[1] = parseFloatSafe(sv[3], 1f)
+                    out.clipInv1[2] = parseFloatSafe(sv[5], 0f)
+                    out.clipInv2[0] = 0f
+                    out.clipInv2[1] = 0f
+                    out.clipInv2[2] = 1f
+                    shapeAspect = parseFloatSafe(sv[6], 1f).coerceIn(0.05f, 20f)
+                }
                 when (kind) {
-                    'R' -> if (sv.size >= 15) {
+                    'R' -> if (sv.size >= dataIdx + 8) {
                         shapeType = SHAPE_ROUNDED_RECT
-                        out.clipShape[0] = parseFloatSafe(sv[7], 0f)
-                        out.clipShape[1] = parseFloatSafe(sv[8], 0f)
-                        out.clipShape[2] = parseFloatSafe(sv[9], 1f)
-                        out.clipShape[3] = parseFloatSafe(sv[10], 1f)
-                        out.clipShapeRadii[0] = parseFloatSafe(sv[12], 0f).coerceIn(0f, 0.5f)
-                        out.clipShapeRadii[1] = parseFloatSafe(sv[13], 0f).coerceIn(0f, 0.5f)
-                        out.clipShapeRadii[2] = parseFloatSafe(sv[11], 0f).coerceIn(0f, 0.5f)
-                        out.clipShapeRadii[3] = parseFloatSafe(sv[14], 0f).coerceIn(0f, 0.5f)
+                        out.clipShape[0] = parseFloatSafe(sv[dataIdx], 0f)
+                        out.clipShape[1] = parseFloatSafe(sv[dataIdx + 1], 0f)
+                        out.clipShape[2] = parseFloatSafe(sv[dataIdx + 2], 1f)
+                        out.clipShape[3] = parseFloatSafe(sv[dataIdx + 3], 1f)
+                        out.clipShapeRadii[0] = parseFloatSafe(sv[dataIdx + 5], 0f).coerceIn(0f, 0.5f)
+                        out.clipShapeRadii[1] = parseFloatSafe(sv[dataIdx + 6], 0f).coerceIn(0f, 0.5f)
+                        out.clipShapeRadii[2] = parseFloatSafe(sv[dataIdx + 4], 0f).coerceIn(0f, 0.5f)
+                        out.clipShapeRadii[3] = parseFloatSafe(sv[dataIdx + 7], 0f).coerceIn(0f, 0.5f)
                     }
-                    'C' -> if (sv.size >= 11) {
+                    'C' -> if (sv.size >= dataIdx + 4) {
                         shapeType = SHAPE_ELLIPSE
-                        out.clipShape[0] = parseFloatSafe(sv[7], 0.5f)
-                        out.clipShape[1] = parseFloatSafe(sv[8], 0.5f)
-                        out.clipShape[2] = parseFloatSafe(sv[9], 0.5f).coerceAtLeast(0.0001f)
-                        out.clipShape[3] = parseFloatSafe(sv[10], 0.5f).coerceAtLeast(0.0001f)
+                        out.clipShape[0] = parseFloatSafe(sv[dataIdx], 0.5f)
+                        out.clipShape[1] = parseFloatSafe(sv[dataIdx + 1], 0.5f)
+                        out.clipShape[2] = parseFloatSafe(sv[dataIdx + 2], 0.5f).coerceAtLeast(0.0001f)
+                        out.clipShape[3] = parseFloatSafe(sv[dataIdx + 3], 0.5f).coerceAtLeast(0.0001f)
                     }
                     'P' -> {
-                        val vCount = ((sv.size - 7) / 2).coerceIn(0, MAX_POLYGON_VERTICES)
+                        val vCount = ((sv.size - dataIdx) / 2).coerceIn(0, MAX_POLYGON_VERTICES)
                         if (vCount >= 3) {
                             shapeType = SHAPE_POLYGON
                             out.clipShape[0] = vCount.toFloat()
                             for (vi in 0 until vCount) {
-                                out.polyPts[vi * 2] = parseFloatSafe(sv[7 + vi * 2], 0f)
-                                out.polyPts[vi * 2 + 1] = parseFloatSafe(sv[8 + vi * 2], 0f)
+                                out.polyPts[vi * 2] = parseFloatSafe(sv[dataIdx + vi * 2], 0f)
+                                out.polyPts[vi * 2 + 1] = parseFloatSafe(sv[dataIdx + vi * 2 + 1], 0f)
                             }
                             for (vi in vCount until MAX_POLYGON_VERTICES) {
                                 out.polyPts[vi * 2] = out.polyPts[0]
@@ -574,66 +614,91 @@ internal object StudioVideoDomBridge {
                         }
                     }
                 }
-                out.clipLocal1[2] = shapeType.toFloat()
-                out.clipLocal1[3] = shapeAspect
+                out.clipInv0[3] = shapeType.toFloat()
+                out.clipInv1[3] = shapeAspect
+                out.clipInv2[3] = 0f
             }
         }
 
-        // Multi-stop gradient mask (linear or radial, 2..4 stops)
-        // Wire formats:
-        //   6 vals (2 stops): dx/cx, dy/cy, s0, s1, a0, a1
-        //   8 vals (3 stops): dx/cx, dy/cy, s0, s1, a0, a1, s2, a2
-        //  10 vals (4 stops): dx/cx, dy/cy, s0, s1, a0, a1, s2, s3, a2, a3
+        // Local-space 3D-projective multi-stop gradient mask (linear, radial circle/ellipse, conic; 2..4 stops)
+        // Optional '@I' or '@m0..m8' suffix supplies the 3x3 element-local projective inverse homography.
         var maskType = MASK_NONE
         out.mask0[0] = 0f; out.mask0[1] = 0f; out.mask0[2] = 0f; out.mask0[3] = 0f
         out.mask1[0] = 1f; out.mask1[1] = 1f; out.mask1[2] = 1f; out.mask1[3] = 0f
         out.mask2[0] = 1f; out.mask2[1] = 1f; out.mask2[2] = 1f; out.mask2[3] = 1f
-        val maskToken = parts.getOrNull(5)?.trim().orEmpty()
+        out.maskInv0[0] = 1f; out.maskInv0[1] = 0f; out.maskInv0[2] = 0f; out.maskInv0[3] = 1f
+        out.maskInv1[0] = 0f; out.maskInv1[1] = 1f; out.maskInv1[2] = 0f; out.maskInv1[3] = 1f
+        out.maskInv2[0] = 0f; out.maskInv2[1] = 0f; out.maskInv2[2] = 1f; out.maskInv2[3] = 0f
+        val maskTokenRaw = parts.getOrNull(5)?.trim().orEmpty()
+        val atIdx = maskTokenRaw.indexOf('@')
+        val maskToken = if (atIdx >= 0) maskTokenRaw.substring(0, atIdx) else maskTokenRaw
+        val maskInvStr = if (atIdx >= 0) maskTokenRaw.substring(atIdx + 1) else ""
         if (maskToken.length >= 2 && maskToken[1] == ':') {
             val mk = maskToken[0]
             val mv = maskToken.substring(2).split(',')
-            if (mv.size >= 6) {
-                maskType = when (mk) {
-                    'L' -> MASK_LINEAR
-                    'R' -> MASK_RADIAL
-                    else -> MASK_NONE
+            val candidateType = when (mk) {
+                'L' -> MASK_LINEAR
+                'R' -> MASK_RADIAL
+                'E' -> MASK_RADIAL_LOCAL
+                'C' -> MASK_CONIC
+                else -> MASK_NONE
+            }
+            val stopIdx = if (candidateType == MASK_RADIAL_LOCAL || candidateType == MASK_CONIC) 4 else 2
+            val rem = mv.size - stopIdx
+            if (candidateType != MASK_NONE && rem >= 4) {
+                maskType = candidateType
+                val s0 = parseFloatSafe(mv[stopIdx], 0f)
+                val s1 = parseFloatSafe(mv[stopIdx + 1], 1f)
+                val a0 = parseFloatSafe(mv[stopIdx + 2], 1f).coerceIn(0f, 1f)
+                val a1 = parseFloatSafe(mv[stopIdx + 3], 0f).coerceIn(0f, 1f)
+                out.mask0[0] = maskType.toFloat()
+                out.mask0[1] = parseFloatSafe(mv[0], 0f)
+                out.mask0[2] = parseFloatSafe(mv[1], 1f)
+                out.mask0[3] = s0
+                out.mask1[0] = s1
+                out.mask1[1] = a0
+                out.mask1[2] = a1
+                if (stopIdx == 4) {
+                    out.maskInv0[3] = parseFloatSafe(mv[2], if (maskType == MASK_CONIC) 0f else 1f)
+                    out.maskInv1[3] = parseFloatSafe(mv[3], 1f).coerceAtLeast(0.0001f)
                 }
-                if (maskType != MASK_NONE) {
-                    val s0 = parseFloatSafe(mv[2], 0f)
-                    val s1 = parseFloatSafe(mv[3], 1f)
-                    val a0 = parseFloatSafe(mv[4], 1f).coerceIn(0f, 1f)
-                    val a1 = parseFloatSafe(mv[5], 0f).coerceIn(0f, 1f)
-                    out.mask0[0] = maskType.toFloat()
-                    out.mask0[1] = parseFloatSafe(mv[0], 0f)
-                    out.mask0[2] = parseFloatSafe(mv[1], 1f)
-                    out.mask0[3] = s0
-                    out.mask1[0] = s1
-                    out.mask1[1] = a0
-                    out.mask1[2] = a1
-                    if (mv.size >= 10) {
-                        val s2 = parseFloatSafe(mv[6], s1)
-                        val s3 = parseFloatSafe(mv[7], s2)
-                        val a2 = parseFloatSafe(mv[8], a1).coerceIn(0f, 1f)
-                        val a3 = parseFloatSafe(mv[9], a2).coerceIn(0f, 1f)
-                        out.mask1[3] = 4f
-                        out.mask2[0] = s2
-                        out.mask2[1] = s3
-                        out.mask2[2] = a2
-                        out.mask2[3] = a3
-                    } else if (mv.size >= 8) {
-                        val s2 = parseFloatSafe(mv[6], 1f)
-                        val a2 = parseFloatSafe(mv[7], a1).coerceIn(0f, 1f)
-                        out.mask1[3] = 3f
-                        out.mask2[0] = s2
-                        out.mask2[1] = s2
-                        out.mask2[2] = a2
-                        out.mask2[3] = a2
-                    } else {
-                        out.mask1[3] = 2f
-                        out.mask2[0] = s1
-                        out.mask2[1] = s1
-                        out.mask2[2] = a1
-                        out.mask2[3] = a1
+                if (rem >= 8) {
+                    val s2 = parseFloatSafe(mv[stopIdx + 4], s1)
+                    val s3 = parseFloatSafe(mv[stopIdx + 5], s2)
+                    val a2 = parseFloatSafe(mv[stopIdx + 6], a1).coerceIn(0f, 1f)
+                    val a3 = parseFloatSafe(mv[stopIdx + 7], a2).coerceIn(0f, 1f)
+                    out.mask1[3] = 4f
+                    out.mask2[0] = s2
+                    out.mask2[1] = s3
+                    out.mask2[2] = a2
+                    out.mask2[3] = a3
+                } else if (rem >= 6) {
+                    val s2 = parseFloatSafe(mv[stopIdx + 4], 1f)
+                    val a2 = parseFloatSafe(mv[stopIdx + 5], a1).coerceIn(0f, 1f)
+                    out.mask1[3] = 3f
+                    out.mask2[0] = s2
+                    out.mask2[1] = s2
+                    out.mask2[2] = a2
+                    out.mask2[3] = a2
+                } else {
+                    out.mask1[3] = 2f
+                    out.mask2[0] = s1
+                    out.mask2[1] = s1
+                    out.mask2[2] = a1
+                    out.mask2[3] = a1
+                }
+                if (maskInvStr.isNotEmpty() && maskInvStr != "I") {
+                    val iv = maskInvStr.split(',')
+                    if (iv.size == 9) {
+                        out.maskInv0[0] = parseFloatSafe(iv[0], 1f)
+                        out.maskInv0[1] = parseFloatSafe(iv[1], 0f)
+                        out.maskInv0[2] = parseFloatSafe(iv[2], 0f)
+                        out.maskInv1[0] = parseFloatSafe(iv[3], 0f)
+                        out.maskInv1[1] = parseFloatSafe(iv[4], 1f)
+                        out.maskInv1[2] = parseFloatSafe(iv[5], 0f)
+                        out.maskInv2[0] = parseFloatSafe(iv[6], 0f)
+                        out.maskInv2[1] = parseFloatSafe(iv[7], 0f)
+                        out.maskInv2[2] = parseFloatSafe(iv[8], 1f)
                     }
                 }
             }
