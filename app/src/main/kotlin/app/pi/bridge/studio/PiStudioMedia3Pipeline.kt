@@ -604,6 +604,7 @@ internal object StudioMedia3Pipeline {
                                 clipStartMs = entry.startMs,
                                 segmentOffsetMs = segmentOffsetMs,
                                 fxTable = multiVideoFxTable,
+                                authoredHeight = ir.authoredHeight,
                             ),
                         )
                     }

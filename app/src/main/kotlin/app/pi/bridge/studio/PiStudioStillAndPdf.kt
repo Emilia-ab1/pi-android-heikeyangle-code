@@ -1348,9 +1348,34 @@ internal object StudioStillAndPdfRenderer {
                         }
                     }
 
+                    val useScaledIframe = StudioTileAtlas.needsViewportScale(authoredW, authoredH, outW, outH) &&
+                        !StudioTileAtlas.htmlUsesParentWindow(stripped)
+                    val stillSessionPrefix = if (useScaledIframe) StudioGpuEffects.nextRenderCacheSessionPrefix() else ""
+                    val stillInnerPath = "${stillSessionPrefix}index.html"
+                    val stillHostPath = "${stillSessionPrefix}__pi_scaled_host.html"
+                    val preparedInnerHtmlRef = AtomicReference<String>("")
+
                     wv.webViewClient = object : WebViewClient() {
-                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? =
-                            request?.let { WebViewLocalMediaResponder.intercept(context, it, baseDir, allowLocalMedia = true, requestCwd = capturedCwd) }
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val req = request ?: return null
+                            val innerHtml = preparedInnerHtmlRef.get()
+                            if (
+                                useScaledIframe &&
+                                innerHtml.isNotEmpty() &&
+                                req.url?.host == WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN &&
+                                req.url?.path == stillInnerPath
+                            ) {
+                                return WebResourceResponse(
+                                    "text/html",
+                                    "UTF-8",
+                                    200,
+                                    "OK",
+                                    mapOf("Cache-Control" to "no-store"),
+                                    java.io.ByteArrayInputStream(innerHtml.toByteArray(Charsets.UTF_8)),
+                                )
+                            }
+                            return WebViewLocalMediaResponder.intercept(context, req, baseDir, allowLocalMedia = true, requestCwd = capturedCwd)
+                        }
 
                         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                             errRef.compareAndSet(null, IllegalStateException("WebView render process exited during still capture"))
@@ -1364,12 +1389,33 @@ internal object StudioStillAndPdfRenderer {
                     }
 
                     fun startDocumentLoad() {
-                        val prepared = StudioGpuEffects.injectDeterministicClockShim(
-                            html = stripped, authoredW = authoredW, authoredH = authoredH,
-                            renderW = outW, renderH = outH, transparentBg = transparentBg,
-                            disableWillChange = !usePresentation,
-                        )
-                        wv.loadDataWithBaseURL(baseUrl, prepared, "text/html", "UTF-8", null)
+                        if (useScaledIframe) {
+                            val innerPrepared = StudioGpuEffects.injectDeterministicClockShim(
+                                html = stripped, authoredW = authoredW, authoredH = authoredH,
+                                renderW = authoredW, renderH = authoredH, transparentBg = transparentBg,
+                                disableWillChange = !usePresentation,
+                            )
+                            preparedInnerHtmlRef.set(innerPrepared)
+                            val innerUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$stillInnerPath"
+                            val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$stillHostPath"
+                            val hostHtml = StudioTileAtlas.buildScaledViewportHostHtml(
+                                authoredW = authoredW,
+                                authoredH = authoredH,
+                                renderW = outW,
+                                renderH = outH,
+                                innerUrl = innerUrl,
+                                bgColorArgb = android.graphics.Color.BLACK,
+                                transparentBackground = transparentBg,
+                            )
+                            wv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
+                        } else {
+                            val prepared = StudioGpuEffects.injectDeterministicClockShim(
+                                html = stripped, authoredW = authoredW, authoredH = authoredH,
+                                renderW = outW, renderH = outH, transparentBg = transparentBg,
+                                disableWillChange = !usePresentation,
+                            )
+                            wv.loadDataWithBaseURL(baseUrl, prepared, "text/html", "UTF-8", null)
+                        }
                     }
 
                     if (usePresentation && vd != null && pres != null) {

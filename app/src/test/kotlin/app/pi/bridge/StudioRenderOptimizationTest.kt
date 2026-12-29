@@ -546,4 +546,62 @@ class StudioRenderOptimizationTest {
         assertFalse(injected.contains("__piComputeNewAllocPressure"))
         assertFalse(injected.contains("__piRefreshPressureCandidates"))
     }
+
+    @Test
+    fun `scaled viewport iframe host preserves authored vw vh dimensions for preview and 4K renders`() {
+        assertFalse(StudioTileAtlas.needsViewportScale(1920, 1080, 1920, 1080))
+        assertTrue(StudioTileAtlas.needsViewportScale(1920, 1080, 720, 406))
+        assertTrue(StudioTileAtlas.needsViewportScale(1920, 1080, 3840, 2160))
+
+        assertFalse(StudioTileAtlas.htmlUsesParentWindow("<html><body><canvas style='width:100vw;height:100vh'></canvas></body></html>"))
+        assertTrue(StudioTileAtlas.htmlUsesParentWindow("<html><body><script>window.top.postMessage('hi','*');</script></body></html>"))
+
+        // 1920x1080 -> 720x406 preview host: inner iframe stays 1920x1080 (so 100vw=1920px, 100vh=1080px),
+        // scaled once by (0.375, 0.37592593) into the 720x406 outer WebView.
+        val previewHost = StudioTileAtlas.buildScaledViewportHostHtml(
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 720,
+            renderH = 406,
+            innerUrl = "https://pi.local/local/__pi_r1/index.html",
+            bgColorArgb = 0xFF000000.toInt(),
+            transparentBackground = false,
+        )
+        assertTrue(previewHost.contains("width:720px;height:406px;overflow:hidden;"))
+        assertTrue(previewHost.contains("width:1920px;height:1080px;"))
+        assertTrue(previewHost.contains("transform-origin:0 0;transform:scale(0.37500000,0.37592593);"))
+        assertTrue(previewHost.contains("window.__piStudioSeek = function(ms, forceRepaint)"))
+        assertTrue(previewHost.contains("window.__piStudioWaitReady = function()"))
+        assertTrue(previewHost.contains("window.__piExtractVideoGpuState = function()"))
+        assertTrue(previewHost.contains("window.__piStudioNudgeCompositor = function()"))
+
+        // 1920x1080 -> 3840x2160 4K upscale host
+        val upscaleHost = StudioTileAtlas.buildScaledViewportHostHtml(
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 3840,
+            renderH = 2160,
+            innerUrl = "https://pi.local/local/__pi_r2/index.html",
+            bgColorArgb = 0,
+            transparentBackground = true,
+        )
+        assertTrue(upscaleHost.contains("width:3840px;height:2160px;overflow:hidden;background:transparent;"))
+        assertTrue(upscaleHost.contains("transform-origin:0 0;transform:scale(2.00000000,2.00000000);"))
+
+        // Scaled 3x3 preview tile atlas: each tile cell is 720x410 holding a 1920x1080 iframe + 4px host stamp
+        val previewAtlas = StudioTileAtlas.AtlasLayout(cols = 3, rows = 3, tileW = 720, tileH = 406)
+        val scaledAtlasHost = StudioTileAtlas.buildAtlasHostHtml(
+            layout = previewAtlas,
+            tileUrl = "https://pi.local/local/__pi_r3/index.html",
+            bgColorArgb = 0xFF000000.toInt(),
+            transparentBackground = false,
+            authoredW = 1920,
+            authoredH = 1080,
+        )
+        assertTrue(scaledAtlasHost.contains("width:720px;height:410px;overflow:hidden;position:relative;"))
+        assertTrue(scaledAtlasHost.contains("width:1920px;height:1080px;border:0;display:block;overflow:hidden;margin:0;padding:0;transform-origin:0 0;transform:scale(0.37500000,0.37592593);"))
+        assertTrue(scaledAtlasHost.contains("""id="pi_stamp_0""""))
+        assertTrue(scaledAtlasHost.contains("top:406px;width:16px;height:4px;"))
+    }
 }
+

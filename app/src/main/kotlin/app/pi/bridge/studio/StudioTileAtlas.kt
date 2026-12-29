@@ -40,10 +40,24 @@ internal object StudioTileAtlas {
         val atlasH: Int get() = rows * tileStrideH
     }
 
+    private val PARENT_WINDOW_REGEX = Regex(
+        """(?:\bwindow\.top\b|\bwindow\.parent\b|\bparent\.)""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val INELIGIBLE_HTML_REGEX = Regex(
         """(?:data-non-deterministic\s*=\s*(?:"true"|'true'|true\b)|\bwindow\.top\b|\bwindow\.parent\b|\bparent\.|\blocalStorage\b|\bsessionStorage\b|\bBroadcastChannel\b|\bSharedWorker\b)""",
         RegexOption.IGNORE_CASE,
     )
+
+    internal fun htmlUsesParentWindow(html: String): Boolean =
+        html.isNotBlank() && PARENT_WINDOW_REGEX.containsMatchIn(html)
+
+    internal fun needsViewportScale(authoredW: Int, authoredH: Int, renderW: Int, renderH: Int): Boolean {
+        val sx = renderW.toDouble() / authoredW.coerceAtLeast(1).toDouble()
+        val sy = renderH.toDouble() / authoredH.coerceAtLeast(1).toDouble()
+        return abs(sx - 1.0) > 0.002 || abs(sy - 1.0) > 0.002
+    }
 
     private val WEBGL_HINT_REGEX = Regex(
         """\b(?:webgl|webgl2|THREE|BABYLON|PIXI|shader-transitions)\b""",
@@ -258,15 +272,31 @@ internal object StudioTileAtlas {
         tileUrl: String,
         bgColorArgb: Int,
         transparentBackground: Boolean = false,
+        authoredW: Int = layout.tileW,
+        authoredH: Int = layout.tileH,
     ): String {
         val rgbHex = String.format(Locale.US, "#%06x", bgColorArgb and 0x00FFFFFF)
         val bgCss = if (transparentBackground) "transparent" else rgbHex
         val safeUrl = escapeHtmlAttr(tileUrl)
         val tileOuterH = layout.tileStrideH
-        val iframes = buildString(layout.batchSize * 176) {
+        val safeAuthoredW = authoredW.coerceAtLeast(1)
+        val safeAuthoredH = authoredH.coerceAtLeast(1)
+        val hasScale = needsViewportScale(safeAuthoredW, safeAuthoredH, layout.tileW, layout.tileH)
+        val sxStr = String.format(Locale.US, "%.8f", layout.tileW.toDouble() / safeAuthoredW.toDouble())
+        val syStr = String.format(Locale.US, "%.8f", layout.tileH.toDouble() / safeAuthoredH.toDouble())
+        val iframes = buildString(layout.batchSize * 280) {
             for (i in 0 until layout.batchSize) {
                 val srcAttr = if (i == 0) """src="$safeUrl"""" else """data-src="$safeUrl""""
-                append("""<iframe id="pi_tile_$i" $srcAttr scrolling="no" style="width:${layout.tileW}px;height:${tileOuterH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;"></iframe>""")
+                if (hasScale) {
+                    append(
+                        """<div style="width:${layout.tileW}px;height:${tileOuterH}px;overflow:hidden;position:relative;margin:0;padding:0;background:$bgCss;">""" +
+                            """<iframe id="pi_tile_$i" $srcAttr scrolling="no" style="position:absolute;left:0;top:0;width:${safeAuthoredW}px;height:${safeAuthoredH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;transform-origin:0 0;transform:scale($sxStr,$syStr);"></iframe>""" +
+                            """<div id="pi_stamp_$i" style="position:absolute;left:0;top:${layout.tileH}px;width:${STAMP_WIDTH_PX}px;height:${layout.effectiveStampH}px;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;opacity:1;visibility:visible;"></div>""" +
+                            """</div>""",
+                    )
+                } else {
+                    append("""<iframe id="pi_tile_$i" $srcAttr scrolling="no" style="width:${layout.tileW}px;height:${tileOuterH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;"></iframe>""")
+                }
             }
         }
         return """<!doctype html>
@@ -312,10 +342,13 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
   function applyBatchStamp(frames, seq){
     if (!seq || seq <= 0) return;
     for (var i = 0; i < frames.length; i++) {
+      var col = encodeStampCss(seq, i);
+      var stEl = document.getElementById('pi_stamp_' + i);
+      if (stEl) stEl.style.backgroundColor = col;
       try {
         var cw = frames[i].contentWindow;
         if (cw && typeof cw.__piSetTileStamp === 'function') {
-          cw.__piSetTileStamp(encodeStampCss(seq, i));
+          cw.__piSetTileStamp(col);
         }
       } catch(_){}
     }
@@ -582,4 +615,165 @@ iframe{border:0;display:block;overflow:hidden;margin:0;padding:0;background:$bgC
 </body>
 </html>"""
     }
+
+    /**
+     * Same-origin single-frame scaled viewport host used ONLY when `renderW != authoredW` or
+     * `renderH != authoredH` (e.g. 720p `preview` of a 1080p page, or 4K upscale of a 1080p page).
+     *
+     * Mounting the inner document inside an `authoredW × authoredH` iframe guarantees CSS `100vw`,
+     * `100vh`, `vmin`/`vmax`, `@media`, `position:fixed`, and JS `window.innerWidth`/`innerHeight`
+     * resolve to the true authored dimensions (zero double-scaling), while Blink scales the single
+     * iframe cleanly by `(renderW/authoredW, renderH/authoredH)` into the output WebView with zero
+     * extra processes, zero extra GL passes, and target-resolution DOM rasterization.
+     */
+    internal fun buildScaledViewportHostHtml(
+        authoredW: Int,
+        authoredH: Int,
+        renderW: Int,
+        renderH: Int,
+        innerUrl: String,
+        bgColorArgb: Int,
+        transparentBackground: Boolean = false,
+    ): String {
+        val safeAuthW = authoredW.coerceAtLeast(1)
+        val safeAuthH = authoredH.coerceAtLeast(1)
+        val safeOutW = renderW.coerceAtLeast(1)
+        val safeOutH = renderH.coerceAtLeast(1)
+        val sx = safeOutW.toDouble() / safeAuthW.toDouble()
+        val sy = safeOutH.toDouble() / safeAuthH.toDouble()
+        val sxStr = String.format(Locale.US, "%.8f", sx)
+        val syStr = String.format(Locale.US, "%.8f", sy)
+        val rgbHex = String.format(Locale.US, "#%06x", bgColorArgb and 0x00FFFFFF)
+        val bgCss = if (transparentBackground) "transparent" else rgbHex
+        val safeUrl = escapeHtmlAttr(innerUrl)
+        return """<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:hidden;background:$bgCss;}
+#__pi_scaled_frame{position:fixed;left:0;top:0;width:${safeAuthW}px;height:${safeAuthH}px;border:0;display:block;overflow:hidden;margin:0;padding:0;transform-origin:0 0;transform:scale($sxStr,$syStr);background:$bgCss;}
+</style>
+</head>
+<body>
+<iframe id="__pi_scaled_frame" src="$safeUrl" scrolling="no"></iframe>
+<script>
+(function(){
+  var __piSy = $syStr;
+  var __piOutH = $safeOutH;
+  var __piWaitStarted = false;
+  var __piInnerKicked = false;
+  window.__piStudioAssetsReady = false;
+  window.__hfStartupError = '';
+
+  function getCw(){
+    var f = document.getElementById('__pi_scaled_frame');
+    return f && f.contentWindow;
+  }
+
+  try {
+    Object.defineProperty(window, '__piStudioSeekPending', {
+      configurable: true,
+      get: function(){
+        try {
+          var w = getCw();
+          return (w && typeof w.__piStudioSeekPending === 'number') ? w.__piStudioSeekPending : 0;
+        } catch(_) { return 0; }
+      }
+    });
+  } catch(_) {
+    window.__piStudioSeekPending = 0;
+  }
+
+  window.__piStudioWaitReady = function(){
+    if (window.__piStudioAssetsReady || __piWaitStarted) return;
+    __piWaitStarted = true;
+    var fr = document.getElementById('__pi_scaled_frame');
+    if (!fr) {
+      window.__hfStartupError = 'Scaled viewport iframe missing';
+      return;
+    }
+    function pollReady(){
+      if (window.__piStudioAssetsReady || window.__hfStartupError) return;
+      var w = null;
+      try { w = fr.contentWindow; } catch(e) {
+        window.__hfStartupError = 'Scaled iframe access error: ' + e;
+        return;
+      }
+      if (!w) { setTimeout(pollReady, 10); return; }
+      if (w.__hfStartupError) {
+        window.__hfStartupError = String(w.__hfStartupError);
+        return;
+      }
+      if (!__piInnerKicked) {
+        var doc = null;
+        try { doc = fr.contentDocument || w.document; } catch(_){}
+        if (doc && doc.readyState === 'complete' && typeof w.__piStudioWaitReady === 'function') {
+          __piInnerKicked = true;
+          try { w.__piStudioWaitReady(); } catch(e) {
+            window.__hfStartupError = 'Scaled iframe waitReady failed: ' + e;
+            return;
+          }
+        }
+      }
+      if (w.__piStudioAssetsReady === true) {
+        window.__piStudioAssetsReady = true;
+      } else {
+        setTimeout(pollReady, 10);
+      }
+    }
+    fr.addEventListener('load', function(){
+      if (__piInnerKicked || window.__hfStartupError) return;
+      try {
+        var w = fr.contentWindow;
+        if (w && typeof w.__piStudioWaitReady === 'function') {
+          __piInnerKicked = true;
+          w.__piStudioWaitReady();
+        }
+      } catch(e) {
+        window.__hfStartupError = 'Scaled iframe load waitReady failed: ' + e;
+      }
+    }, { once: true });
+    pollReady();
+  };
+
+  window.__piStudioSeek = function(ms, forceRepaint){
+    var w = getCw();
+    if (!w || typeof w.__piStudioSeek !== 'function') return '1';
+    var res = String(w.__piStudioSeek(ms, forceRepaint));
+    var vIdx = res.indexOf('|V:');
+    var head = vIdx >= 0 ? res.slice(0, vIdx) : res;
+    var tail = vIdx >= 0 ? res.slice(vIdx) : '';
+    var p = head.split(':');
+    if (p.length >= 3) {
+      var t = parseInt(p[1], 10);
+      var b = parseInt(p[2], 10);
+      if (isFinite(t) && isFinite(b)) {
+        var st = Math.max(0, Math.min(__piOutH, Math.floor(t * __piSy)));
+        var sb = Math.max(st, Math.min(__piOutH, Math.ceil(b * __piSy)));
+        head = p[0] + ':' + st + ':' + sb;
+      }
+    }
+    return head + tail;
+  };
+
+  window.__piStudioNudgeCompositor = function(){
+    try {
+      var w = getCw();
+      if (w && typeof w.__piStudioNudgeCompositor === 'function') w.__piStudioNudgeCompositor();
+    } catch(_){}
+  };
+
+  window.__piExtractVideoGpuState = function(){
+    try {
+      var w = getCw();
+      return (w && typeof w.__piExtractVideoGpuState === 'function') ? (w.__piExtractVideoGpuState() || '') : '';
+    } catch(_) { return ''; }
+  };
+})();
+</script>
+</body>
+</html>"""
+    }
 }
+

@@ -1113,6 +1113,9 @@ void main() {
     // WebView's persistent HTTP disk cache (max-age=3600) across App process restarts.
     private val renderCacheSessionSeq = AtomicLong(System.currentTimeMillis().coerceAtLeast(1L) * 1000L)
 
+    internal fun nextRenderCacheSessionPrefix(): String =
+        "${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}__pi_r${renderCacheSessionSeq.incrementAndGet()}/"
+
     private class PrefetchJob(
         val batchStart: Int,
         val seq: Int,
@@ -1379,7 +1382,10 @@ void main() {
                 private var renderW = authoredWidth.coerceIn(64, 4096)
                 private var renderH = authoredHeight.coerceIn(64, 4096)
                 private var atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH)
+                @Volatile
                 private var preparedTileHtml: String = ""
+                @Volatile
+                private var usingScaledIframeHost: Boolean = false
                 private var loadedBatchStartFrame: Int = Int.MIN_VALUE
                 private var effectiveTotalFrames: Int = 0
                 @Volatile
@@ -1725,8 +1731,7 @@ void main() {
                                     val req = request ?: return null
                                     val reqUrl = req.url
                                     if (
-                                        !useBitmapAlphaOverlay &&
-                                        atlasLayout.isTiled &&
+                                        preparedTileHtml.isNotEmpty() &&
                                         reqUrl?.host == WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN &&
                                         (reqUrl.path == sessionTilePath || reqUrl.path == StudioTileAtlas.ATLAS_TILE_PATH)
                                     ) {
@@ -1802,6 +1807,73 @@ void main() {
                     // Step 1: Hardware-first VirtualDisplay + Presentation setup on UI thread
                     val setupLatch = CountDownLatch(1)
                     val needsAlphaProbe = AtomicBoolean(false)
+                    fun loadRenderedDocument(targetWv: WebView) {
+                        val useScaledIframe = StudioTileAtlas.needsViewportScale(authoredWidth, authoredHeight, renderW, renderH) &&
+                            !StudioTileAtlas.htmlUsesParentWindow(strippedHtml)
+                        usingScaledIframeHost = useScaledIframe
+                        val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionTilePath"
+                        val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionHostPath"
+                        if (!useBitmapAlphaOverlay && atlasLayout.isTiled) {
+                            preparedTileHtml = injectDeterministicClockShim(
+                                html = strippedHtml,
+                                authoredW = authoredWidth,
+                                authoredH = authoredHeight,
+                                renderW = if (useScaledIframe) authoredWidth else renderW,
+                                renderH = if (useScaledIframe) authoredHeight else renderH,
+                                transparentBg = transparentBackground,
+                                disableWillChange = true,
+                                reportDirtyBand = false,
+                                videoNaturalJson = videoNaturalJson,
+                                atlasTileStampH = if (useScaledIframe) 0 else atlasLayout.effectiveStampH,
+                            )
+                            val hostHtml = StudioTileAtlas.buildAtlasHostHtml(
+                                layout = atlasLayout,
+                                tileUrl = tileUrl,
+                                bgColorArgb = bgColorArgb,
+                                transparentBackground = transparentBackground,
+                                authoredW = if (useScaledIframe) authoredWidth else atlasLayout.tileW,
+                                authoredH = if (useScaledIframe) authoredHeight else atlasLayout.tileH,
+                            )
+                            targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
+                        } else if (useScaledIframe) {
+                            preparedTileHtml = injectDeterministicClockShim(
+                                html = strippedHtml,
+                                authoredW = authoredWidth,
+                                authoredH = authoredHeight,
+                                renderW = authoredWidth,
+                                renderH = authoredHeight,
+                                transparentBg = transparentBackground,
+                                disableWillChange = true,
+                                reportDirtyBand = useBitmapAlphaOverlay,
+                                videoNaturalJson = videoNaturalJson,
+                            )
+                            val hostHtml = StudioTileAtlas.buildScaledViewportHostHtml(
+                                authoredW = authoredWidth,
+                                authoredH = authoredHeight,
+                                renderW = renderW,
+                                renderH = renderH,
+                                innerUrl = tileUrl,
+                                bgColorArgb = bgColorArgb,
+                                transparentBackground = transparentBackground,
+                            )
+                            targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
+                        } else {
+                            preparedTileHtml = ""
+                            val preparedHtml = injectDeterministicClockShim(
+                                html = strippedHtml,
+                                authoredW = authoredWidth,
+                                authoredH = authoredHeight,
+                                renderW = renderW,
+                                renderH = renderH,
+                                transparentBg = transparentBackground,
+                                disableWillChange = true,
+                                reportDirtyBand = useBitmapAlphaOverlay,
+                                videoNaturalJson = videoNaturalJson,
+                            )
+                            targetWv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
+                        }
+                    }
+
                     fun loadInitialDocument(targetWv: WebView) {
                         try {
                             // If first transparent render in process on Hardware VirtualDisplay, run 1ms GPU alpha probe.
@@ -1818,41 +1890,8 @@ void main() {
                                     "UTF-8",
                                     null,
                                 )
-                            } else if (!useBitmapAlphaOverlay && atlasLayout.isTiled) {
-                                preparedTileHtml = injectDeterministicClockShim(
-                                    html = strippedHtml,
-                                    authoredW = authoredWidth,
-                                    authoredH = authoredHeight,
-                                    renderW = renderW,
-                                    renderH = renderH,
-                                    transparentBg = transparentBackground,
-                                    disableWillChange = true,
-                                    reportDirtyBand = false,
-                                    videoNaturalJson = videoNaturalJson,
-                                    atlasTileStampH = atlasLayout.effectiveStampH,
-                                )
-                                val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionTilePath"
-                                val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionHostPath"
-                                val hostHtml = StudioTileAtlas.buildAtlasHostHtml(
-                                    layout = atlasLayout,
-                                    tileUrl = tileUrl,
-                                    bgColorArgb = bgColorArgb,
-                                    transparentBackground = transparentBackground,
-                                )
-                                targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
                             } else {
-                                val preparedHtml = injectDeterministicClockShim(
-                                    html = strippedHtml,
-                                    authoredW = authoredWidth,
-                                    authoredH = authoredHeight,
-                                    renderW = renderW,
-                                    renderH = renderH,
-                                    transparentBg = transparentBackground,
-                                    disableWillChange = true,
-                                    reportDirtyBand = useBitmapAlphaOverlay,
-                                    videoNaturalJson = videoNaturalJson,
-                                )
-                                targetWv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
+                                loadRenderedDocument(targetWv)
                             }
                         } catch (t: Throwable) {
                             loadError.set(t)
@@ -1999,42 +2038,7 @@ void main() {
                                     webViewRef.get()
                                 }
                                 if (targetWv != null) {
-                                    if (!useBitmapAlphaOverlay && atlasLayout.isTiled) {
-                                        preparedTileHtml = injectDeterministicClockShim(
-                                            html = strippedHtml,
-                                            authoredW = authoredWidth,
-                                            authoredH = authoredHeight,
-                                            renderW = renderW,
-                                            renderH = renderH,
-                                            transparentBg = transparentBackground,
-                                            disableWillChange = true,
-                                            reportDirtyBand = false,
-                                            videoNaturalJson = videoNaturalJson,
-                                            atlasTileStampH = atlasLayout.effectiveStampH,
-                                        )
-                                        val tileUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionTilePath"
-                                        val hostUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}$sessionHostPath"
-                                        val hostHtml = StudioTileAtlas.buildAtlasHostHtml(
-                                            layout = atlasLayout,
-                                            tileUrl = tileUrl,
-                                            bgColorArgb = bgColorArgb,
-                                            transparentBackground = transparentBackground,
-                                        )
-                                        targetWv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
-                                    } else {
-                                        val preparedHtml = injectDeterministicClockShim(
-                                            html = strippedHtml,
-                                            authoredW = authoredWidth,
-                                            authoredH = authoredHeight,
-                                            renderW = renderW,
-                                            renderH = renderH,
-                                            transparentBg = transparentBackground,
-                                            disableWillChange = true,
-                                            reportDirtyBand = useBitmapAlphaOverlay,
-                                            videoNaturalJson = videoNaturalJson,
-                                        )
-                                        targetWv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
-                                    }
+                                    loadRenderedDocument(targetWv)
                                 } else {
                                     signalReady()
                                 }
@@ -2873,11 +2877,12 @@ void main() {
                     }
 
                     try {
+                        val fxRefH = if (usingScaledIframeHost) authoredHeight.coerceAtLeast(1) else renderH.coerceAtLeast(1)
                         val vidState = if (!applyVideoDomFx || frameFxPayload.isEmpty()) {
                             StudioVideoDomBridge.VideoGpuTransformState.IDENTITY
                         } else {
                             if (frameFxPayload != cachedFxPayload) {
-                                StudioVideoDomBridge.parseVideoTransformPayloadInto(frameFxPayload, renderH, vidFxState)
+                                StudioVideoDomBridge.parseVideoTransformPayloadInto(frameFxPayload, fxRefH, vidFxState)
                                 cachedFxPayload = frameFxPayload
                             }
                             vidFxState
@@ -2890,7 +2895,7 @@ void main() {
                                 inputTexId = inputTexId,
                                 srcW = inputTexW,
                                 srcH = inputTexH,
-                                sigmaPx = vidState.blurPx * (inputTexH.toFloat() / safeH),
+                                sigmaPx = vidState.blurPx * (inputTexH.toFloat() / fxRefH.toFloat()),
                             )
                         } else {
                             inputTexId
@@ -5029,13 +5034,15 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
             if (delayMs > 0L) mainHandler.sendMessageDelayed(msg, delayMs) else mainHandler.sendMessage(msg)
         }
 
+        val safeAuthW = authoredWidth.coerceAtLeast(2)
+        val safeAuthH = authoredHeight.coerceAtLeast(2)
         val strippedHtml = stripViewportMetaTags(html)
         val preparedHtml = injectDeterministicClockShim(
             html = strippedHtml,
-            authoredW = authoredWidth.coerceAtLeast(2),
-            authoredH = authoredHeight.coerceAtLeast(2),
-            renderW = renderWidth.coerceAtLeast(2),
-            renderH = renderHeight.coerceAtLeast(2),
+            authoredW = safeAuthW,
+            authoredH = safeAuthH,
+            renderW = safeAuthW,
+            renderH = safeAuthH,
             transparentBg = true,
             disableWillChange = true,
             reportDirtyBand = false,
@@ -5044,8 +5051,8 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}__pi_presample.html"
 
         try {
-            val w = renderWidth.coerceAtLeast(2)
-            val h = renderHeight.coerceAtLeast(2)
+            val w = safeAuthW
+            val h = safeAuthH
             val samplingStarted = AtomicBoolean(false)
 
             fun startPresample(wv: WebView) {
@@ -5190,7 +5197,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
 
         return StudioVideoDomBridge.parsePresampledMultiVideoTable(
             rawJson = resultRef.get(),
-            renderHeight = renderHeight,
+            renderHeight = safeAuthH,
             fps = sampleFps,
             startOffsetMs = startOffsetMs,
         )
@@ -5208,6 +5215,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         private val clipStartMs: Long,
         private val segmentOffsetMs: Long,
         private val fxTable: StudioVideoDomBridge.MultiVideoDomFxTable,
+        private val authoredHeight: Int = 0,
     ) : GlEffect {
 
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
@@ -5263,7 +5271,9 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
 
                     try {
                         val effectiveTexId = if (vidState.blurPx >= 0.25f) {
-                            gaussianBlur.blurIfNeeded(inputTexId, outW, outH, vidState.blurPx)
+                            val blurRefH = if (authoredHeight > 0) authoredHeight else outH
+                            val scaledSigma = vidState.blurPx * (outH.toFloat() / blurRefH.coerceAtLeast(1).toFloat())
+                            gaussianBlur.blurIfNeeded(inputTexId, outW, outH, scaledSigma)
                         } else {
                             inputTexId
                         }
