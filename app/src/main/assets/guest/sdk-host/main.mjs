@@ -23,7 +23,6 @@ import { createUiContext } from "./ui/context.mjs";
 import { Controller } from "./controller.mjs";
 import { loadSdk } from "./sdk.mjs";
 import { installJitiAccelerator } from "./jiti-accel.mjs";
-import { installSdkFsAccel } from "./sdk-fs-accel.mjs";
 import * as hostCmds from "./commands/host.mjs";
 import * as sessionCmds from "./commands/session.mjs";
 import * as libraryCmds from "./commands/library.mjs";
@@ -73,7 +72,6 @@ if (cfg.agentDir && !process.env.PI_CODING_AGENT_DIR) {
 if (cfg.piDir && !process.env.PI_PACKAGE_DIR) {
   process.env.PI_PACKAGE_DIR = cfg.piDir;
 }
-installSdkFsAccel(cfg.piDir);
 
 const transport = new Transport(rawWrite);
 const hub = new Hub(transport);

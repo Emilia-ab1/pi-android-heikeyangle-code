@@ -15,7 +15,6 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
-import { clearFsAccelCache } from "./sdk-fs-accel.mjs";
 
 const PATCHED = Symbol.for("pi.android.resolveCache.patched.v1");
 const MAX_ENTRIES = 16;
@@ -204,5 +203,4 @@ export function invalidateResolveCache() {
 
 export function invalidateResourceCaches() {
   invalidateResolveCache();
-  clearFsAccelCache();
 }

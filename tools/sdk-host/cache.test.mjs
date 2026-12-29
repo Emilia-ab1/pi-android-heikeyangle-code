@@ -1,11 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 
-import { clearFsAccelCache, installSdkFsAccel } from "../../app/src/main/assets/guest/sdk-host/sdk-fs-accel.mjs";
 import {
   installResolveCache,
   invalidateResolveCache,
@@ -187,52 +185,6 @@ test("sdk-resolve-cache: auto-invalidates when filesystem resource dir or projec
     await pm.resolve();
     assert.equal(calls, 3);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("sdk-fs-accel: caches non-symlink realpathSync inside piDir and never caches symlinks", async () => {
-  const dir = makeTempDir("pi-fs-accel-");
-  const fakePiDir = join(dir, "fake-pi");
-  const targetA = join(dir, "a.txt");
-  const targetB = join(dir, "b.txt");
-  const linkPath = join(dir, "link.txt");
-  mkdirSync(fakePiDir, { recursive: true });
-  writeFileSync(targetA, "a");
-  writeFileSync(targetB, "b");
-  symlinkSync(targetA, linkPath);
-
-  const probeMod = join(fakePiDir, "probe.mjs");
-  writeFileSync(
-    probeMod,
-    `import { realpathSync } from "node:fs";
-export const runRealpath = (p) => realpathSync(p);
-`,
-  );
-
-  try {
-    const installed = installSdkFsAccel(fakePiDir);
-    if (!installed) {
-      // Node version without Module.registerHooks (e.g., < 22.15) cleanly no-ops
-      return;
-    }
-    const { runRealpath } = await import(pathToFileURL(probeMod).href);
-
-    // Non-symlink resolves accurately and populates cache
-    const expectedA = realpathSync(targetA);
-    assert.equal(runRealpath(targetA), expectedA);
-    assert.equal(runRealpath(targetA), expectedA);
-
-    // Symlink must NOT be cached — re-pointing immediately reflects targetB
-    assert.equal(runRealpath(linkPath), expectedA);
-    unlinkSync(linkPath);
-    symlinkSync(targetB, linkPath);
-    assert.equal(runRealpath(linkPath), realpathSync(targetB));
-
-    clearFsAccelCache();
-    assert.equal(runRealpath(targetA), expectedA);
-  } finally {
-    clearFsAccelCache();
     rmSync(dir, { recursive: true, force: true });
   }
 });
