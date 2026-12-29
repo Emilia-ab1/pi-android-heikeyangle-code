@@ -24,6 +24,8 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -752,7 +754,7 @@ object PiStudioEngine {
                     }
 
                     val runtimeWarnings = ArrayList<String>()
-                    job.updateProgress(5, plan.tier.id)
+                    job.updateProgress(0, "preparing")
                     val capturedVerify = executeSinglePassRender(
                         context = appContext,
                         ir = ir,
@@ -862,6 +864,36 @@ object PiStudioEngine {
             null
         }
 
+        val totalSegmentMs = segmentDurationMs.coerceAtLeast(1L)
+        fun createWebViewProgressCallback(
+            pMin: Int,
+            pMax: Int,
+            stage: String,
+        ): Pair<AtomicBoolean, (Long) -> Unit> {
+            val attached = AtomicBoolean(false)
+            val lastPct = AtomicInteger(pMin - 1)
+            val cb: (Long) -> Unit = { localMs ->
+                val frac = (localMs.toDouble() / totalSegmentMs.toDouble()).coerceIn(0.0, 1.0)
+                val mapped = (pMin + ((pMax - pMin) * frac).roundToInt()).coerceIn(pMin, pMax)
+                while (true) {
+                    val prev = lastPct.get()
+                    if (mapped <= prev) break
+                    if (lastPct.compareAndSet(prev, mapped)) {
+                        job.updateProgress(mapped, stage)
+                        break
+                    }
+                }
+            }
+            return attached to cb
+        }
+
+        val primaryMin = 1
+        val primaryMax = if (ir.targetSizeMb != null) 78 else 96
+        val (primaryWebViewAttached, primaryFrameProgress) = createWebViewProgressCallback(
+            pMin = primaryMin,
+            pMax = primaryMax,
+            stage = plan.tier.id,
+        )
         val composition = StudioMedia3Pipeline.buildMedia3Composition(
             context = context,
             ir = ir,
@@ -872,6 +904,8 @@ object PiStudioEngine {
             frameTap = frameTap,
             segmentOffsetMs = segmentOffsetMs,
             segmentDurationMs = segmentDurationMs,
+            onWebViewFrameProgress = primaryFrameProgress,
+            onWebViewEffectAttached = { primaryWebViewAttached.set(true) },
         )
 
         val resumeFile = ir.resumeFromPath?.takeIf { it.isNotBlank() && segmentOffsetMs == 0L }?.let { raw ->
@@ -888,9 +922,10 @@ object PiStudioEngine {
             container = container,
             outFile = outFile,
             job = job,
-            progressMin = 5,
-            progressMax = if (ir.targetSizeMb != null) 78 else 96,
+            progressMin = primaryMin,
+            progressMax = primaryMax,
             resumeFromFile = resumeFile,
+            useExternalFrameProgress = primaryWebViewAttached.get(),
         )
 
         // Closed-loop size-budget convergence: when targetSizeMb is specified and hardware encoder
@@ -932,6 +967,11 @@ object PiStudioEngine {
                 val pMin = if (attempt == 1) 79 else 88
                 val pMax = if (attempt == 1) 87 else 96
                 job.updateProgress(pMin, "size_budget_retry_$attempt")
+                val (retryWebViewAttached, retryFrameProgress) = createWebViewProgressCallback(
+                    pMin = pMin,
+                    pMax = pMax,
+                    stage = "size_budget_retry_$attempt",
+                )
                 val retryComp = StudioMedia3Pipeline.buildMedia3Composition(
                     context = context,
                     ir = ir,
@@ -942,6 +982,8 @@ object PiStudioEngine {
                     frameTap = null,
                     segmentOffsetMs = segmentOffsetMs,
                     segmentDurationMs = segmentDurationMs,
+                    onWebViewFrameProgress = retryFrameProgress,
+                    onWebViewEffectAttached = { retryWebViewAttached.set(true) },
                 )
                 StudioTransformerRunner.runTransformerSync(
                     context = context,
@@ -954,6 +996,7 @@ object PiStudioEngine {
                     progressMin = pMin,
                     progressMax = pMax,
                     bitrateOverrideBps = currentVideoBps,
+                    useExternalFrameProgress = retryWebViewAttached.get(),
                 )
             }
             val finalBytes = outFile.length()

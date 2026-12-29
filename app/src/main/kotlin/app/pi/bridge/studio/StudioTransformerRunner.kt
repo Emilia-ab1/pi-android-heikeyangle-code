@@ -96,6 +96,7 @@ internal object StudioTransformerRunner {
         progressMax: Int,
         bitrateOverrideBps: Int? = null,
         resumeFromFile: File? = null,
+        useExternalFrameProgress: Boolean = false,
     ) {
         val txThread = HandlerThread("PiStudioTransformer", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
         val txHandler = Handler(txThread.looper)
@@ -282,35 +283,45 @@ internal object StudioTransformerRunner {
                         transformer.start(composition, outFile.absolutePath)
                     }
 
-                    val holder = ProgressHolder()
-                    val pureHtmlWithAudio = ir.videoClips.isEmpty() && !container.isAudioOnly && hasAudio
-                    val seqCount = composition.sequences.size.coerceAtLeast(1)
-                    val poller = object : Runnable {
-                        override fun run() {
-                            if (doneLatch.count == 0L || cancelled.get()) return
-                            val state = runCatching { transformer.getProgress(holder) }.getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
-                            if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                                // Media3 averages progress across sequences. For pure-HTML renders the
-                                // video sequence is a single blank PNG image whose ImageAssetLoader
-                                // reports ~100 immediately, while the remaining (seqCount - 1) audio
-                                // sequences run 0..100, so raw progress starts at 100/seqCount.
-                                // Re-map [basePct..100] linearly back to [0..100].
-                                val rawPct = if (pureHtmlWithAudio && seqCount >= 2) {
-                                    val basePct = 100.0 / seqCount.toDouble()
-                                    (((holder.progress.toDouble() - basePct) * 100.0) / (100.0 - basePct))
-                                        .roundToInt()
-                                        .coerceIn(0, 100)
-                                } else {
-                                    holder.progress
+                    if (!useExternalFrameProgress) {
+                        val holder = ProgressHolder()
+                        val pureHtmlNoVideo = ir.videoClips.isEmpty() && !container.isAudioOnly
+                        val pureHtmlWithAudio = pureHtmlNoVideo && hasAudio
+                        val seqCount = composition.sequences.size.coerceAtLeast(1)
+                        var lastMappedPct = progressMin - 1
+                        val poller = object : Runnable {
+                            override fun run() {
+                                if (doneLatch.count == 0L || cancelled.get()) return
+                                val state = runCatching { transformer.getProgress(holder) }.getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
+                                if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                    // Media3 averages progress across sequences. For pure-HTML renders the
+                                    // video sequence is a single blank PNG image whose ImageAssetLoader
+                                    // reports ~100 immediately on frame 1.
+                                    val rawPct = when {
+                                        pureHtmlWithAudio && seqCount >= 2 -> {
+                                            val basePct = 100.0 / seqCount.toDouble()
+                                            (((holder.progress.toDouble() - basePct) * 100.0) / (100.0 - basePct))
+                                                .roundToInt()
+                                                .coerceIn(0, 100)
+                                        }
+                                        pureHtmlNoVideo && !hasAudio -> -1
+                                        else -> holder.progress
+                                    }
+                                    if (rawPct >= 0) {
+                                        val mapped = (progressMin + ((progressMax - progressMin) * rawPct / 100))
+                                            .coerceIn(progressMin, progressMax)
+                                        if (mapped > lastMappedPct) {
+                                            lastMappedPct = mapped
+                                            job.updateProgress(mapped, plan.tier.id)
+                                        }
+                                    }
                                 }
-                                val mapped = progressMin + ((progressMax - progressMin) * rawPct / 100)
-                                job.updateProgress(mapped.coerceIn(progressMin, progressMax), plan.tier.id)
+                                txHandler.postDelayed(this, 350L)
                             }
-                            txHandler.postDelayed(this, 350L)
                         }
+                        pollerRef.set(poller)
+                        txHandler.postDelayed(poller, 350L)
                     }
-                    pollerRef.set(poller)
-                    txHandler.postDelayed(poller, 350L)
                 } catch (t: Throwable) {
                     errorRef.set(t)
                     doneLatch.countDown()

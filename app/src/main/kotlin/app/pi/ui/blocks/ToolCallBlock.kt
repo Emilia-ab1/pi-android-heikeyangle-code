@@ -209,19 +209,6 @@ fun ToolCallBlock(
         paramText.isNotEmpty() ||
         item.images.isNotEmpty() ||
         item.details != null
-    val mediaOutputFile by androidx.compose.runtime.produceState<java.io.File?>(
-        initialValue = null,
-        key1 = item.details,
-        key2 = state,
-    ) {
-        value = if (state == ToolState.Success) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                extractToolOutputMediaFile(item.details)
-            }
-        } else {
-            null
-        }
-    }
     ToolActionMenu(command = commandText, output = item.output, fullOutputPath = fullOutputPath) {
         BlockColumn(modifier) {
             val selfRender = rendered
@@ -245,9 +232,7 @@ fun ToolCallBlock(
                             expandHint = { hidden -> tr("还有 $hidden 行，点击展开", "$hidden more lines, tap to expand") },
                         )
                         ToolImages(item.images, onImageClick)
-                        mediaOutputFile?.let { file ->
-                            PiInlineMediaCard(file = file)
-                        }
+                        PiToolMediaCard(item = item)
                     }
                 }
             } else {
@@ -504,9 +489,7 @@ fun ToolCallBlock(
                 // position, tap handling and the whole pi argument are [ToolImages]' own
                 // KDoc (one place, because every tool card paints them now).
                 ToolImages(item.images, onImageClick)
-                mediaOutputFile?.let { file ->
-                    PiInlineMediaCard(file = file)
-                }
+                PiToolMediaCard(item = item)
 
                 ToolFooter(text = footer)
             }

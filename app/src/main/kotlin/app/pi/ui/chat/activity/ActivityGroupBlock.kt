@@ -354,6 +354,20 @@ fun ActivityGroupBlock(
                     onImageClick = onImageClick,
                 )
             }
+
+            // Surface active video renders and completed playable media cards while collapsed.
+            if (!expanded && summary.mediaCalls.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    summary.mediaCalls.forEach { mediaCall ->
+                        key(mediaCall.key) {
+                            app.pi.ui.blocks.PiToolMediaCard(item = mediaCall)
+                        }
+                    }
+                }
+            }
         }
     }
 }

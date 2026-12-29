@@ -350,6 +350,8 @@ internal object StudioMedia3Pipeline {
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
         forceNoPassthrough: Boolean = false,
+        onWebViewFrameProgress: ((Long) -> Unit)? = null,
+        onWebViewEffectAttached: (() -> Unit)? = null,
     ): Composition {
         val sequences = ArrayList<EditedMediaItemSequence>()
         val isPassthrough = !forceNoPassthrough &&
@@ -876,6 +878,7 @@ internal object StudioMedia3Pipeline {
                             1,
                             ((segmentDurationMs.coerceAtLeast(100L) * ir.fps.coerceIn(1, 120) + 500L) / 1000L).toInt(),
                         )
+                        onWebViewEffectAttached?.invoke()
                         globalVideoEffects.add(
                             StudioGpuEffects.WebViewOesCompositeEffect(
                                 html = ir.assembledHtml,
@@ -895,6 +898,7 @@ internal object StudioMedia3Pipeline {
                                 outputWidth = if (skipPresentationForLivePureHtml) ir.width else 0,
                                 outputHeight = if (skipPresentationForLivePureHtml) ir.height else 0,
                                 applyVideoDomFx = !usePerClipDomVideoFx,
+                                onFrameProgress = onWebViewFrameProgress,
                             ),
                         )
                     }

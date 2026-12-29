@@ -78,6 +78,7 @@ data class ActivitySummary(
     val totalRemoved: Int,
     val totalElapsedMs: Long?,
     val images: List<PiImage>,
+    val mediaCalls: List<ToolCall> = emptyList(),
 )
 
 /**
@@ -350,6 +351,7 @@ object ActivityGroupProjector {
         var elapsedSum = 0L
         var hasElapsed = false
         val images = ArrayList<PiImage>()
+        val mediaCalls = ArrayList<ToolCall>()
         val toolCalls = ArrayList<ToolCall>()
 
         for (item in items) {
@@ -385,6 +387,9 @@ object ActivityGroupProjector {
                     }
                     if (item.images.isNotEmpty()) {
                         images.addAll(item.images)
+                    }
+                    if (app.pi.ui.blocks.hasInlineMediaCard(item)) {
+                        mediaCalls += item
                     }
                     when (item.status) {
                         ToolStatus.Pending -> {
@@ -456,6 +461,7 @@ object ActivityGroupProjector {
             totalRemoved = totalRemoved,
             totalElapsedMs = if (hasElapsed) elapsedSum else null,
             images = images,
+            mediaCalls = if (mediaCalls.size > 3) mediaCalls.takeLast(3) else mediaCalls,
         )
     }
 

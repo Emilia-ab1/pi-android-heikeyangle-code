@@ -849,24 +849,21 @@ class PiEngineService : Service() {
                 val n = trimmed.removePrefix("parallel_encode_x")
                 return if (isZh) "并行硬编 ×$n" else "Parallel ×$n"
             }
+            if (trimmed.startsWith("size_budget_retry_") || trimmed.startsWith("tier")) {
+                return if (isZh) "渲染中" else "Rendering"
+            }
             return when (trimmed) {
                 "queued" -> if (isZh) "排队中" else "Queued"
-                "preparing" -> if (isZh) "准备中" else "Preparing"
-                "cache_hit" -> if (isZh) "缓存命中" else "Cache hit"
-                "tier0_passthrough" -> if (isZh) "无损直通" else "Passthrough"
-                "tier1_gpu_gl" -> if (isZh) "GPU 硬编" else "GPU Render"
-                "tier2_rendernode" -> if (isZh) "字幕硬编" else "Subtitle Render"
-                "tier3_zero_copy_webview" -> if (isZh) "零拷贝网页硬编" else "Zero-Copy Web Render"
+                "preparing", "loading_page" -> if (isZh) "准备中" else "Preparing"
+                "cache_hit" -> if (isZh) "处理中" else "Processing"
                 "analyzing_audio" -> if (isZh) "分析音频" else "Analyzing audio"
                 "encoding" -> if (isZh) "编码中" else "Encoding"
-                "muxing_audio" -> if (isZh) "合入音轨" else "Muxing audio"
-                "saving_to_gallery" -> if (isZh) "保存相册" else "Saving to gallery"
-                "finalizing" -> if (isZh) "保存中" else "Finalizing"
-                "loading_page" -> if (isZh) "加载页面" else "Loading page"
+                "muxing_audio" -> if (isZh) "处理中" else "Processing"
+                "saving_to_gallery", "finalizing" -> if (isZh) "保存中" else "Saving"
                 "capturing_image" -> if (isZh) "截图中" else "Capturing"
                 "exporting_pdf" -> if (isZh) "导出 PDF" else "Exporting PDF"
                 "running" -> if (isZh) "执行中" else "Running"
-                else -> trimmed
+                else -> if (isZh) "处理中" else "Processing"
             }
         }
 

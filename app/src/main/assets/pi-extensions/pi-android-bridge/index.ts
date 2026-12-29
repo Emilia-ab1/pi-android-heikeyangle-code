@@ -1145,21 +1145,16 @@ export default async function (pi: ExtensionAPI) {
 			let payload = rawRes;
 			if ((params.action === "frames" || params.action === "save") && typeof rawRes.jobId === "string" && typeof rawRes.status === "string") {
 				const label = params.action === "save" ? "Gallery save" : "Frames";
-				try {
-					const done = await waitForJob(rawRes.jobId, {
-						signal,
-						onProgress: (st) => {
-							ctx?.ui?.setStatus("android_media", `${label}: ${st.progress}% (${st.stage})`);
-							onUpdate?.({
-								content: [{ type: "text", text: `${label} (${st.stage}): ${st.progress}%` }],
-								details: st as unknown as Record<string, unknown>,
-							});
-						},
-					});
-					payload = done.output ?? (done as unknown as Record<string, unknown>);
-				} finally {
-					ctx?.ui?.setStatus("android_media", undefined);
-				}
+				const done = await waitForJob(rawRes.jobId, {
+					signal,
+					onProgress: (st) => {
+						onUpdate?.({
+							content: [{ type: "text", text: `${label} (${st.stage}): ${st.progress}%` }],
+							details: st as unknown as Record<string, unknown>,
+						});
+					},
+				});
+				payload = done.output ?? (done as unknown as Record<string, unknown>);
 			}
 			const images: InlineImageContent[] = [];
 			if (params.inlineImage) {
@@ -1297,22 +1292,17 @@ export default async function (pi: ExtensionAPI) {
 
 			let payload = started;
 			if (typeof started.jobId === "string" && (started.status === "queued" || started.status === "running")) {
-				try {
-					const done = await waitForJob(started.jobId, {
-						signal,
-						maxWaitMs: computeRenderMaxWaitMs(params.durationMs),
-						onProgress: (st) => {
-							ctx?.ui?.setStatus("android_media", `Studio ${st.stage}: ${st.progress}%`);
-							onUpdate?.({
-								content: [{ type: "text", text: `Studio ${st.stage}: ${st.progress}%` }],
-								details: st as unknown as Record<string, unknown>,
-							});
-						},
-					});
-					payload = done.output ?? (done as unknown as Record<string, unknown>);
-				} finally {
-					ctx?.ui?.setStatus("android_media", undefined);
-				}
+				const done = await waitForJob(started.jobId, {
+					signal,
+					maxWaitMs: computeRenderMaxWaitMs(params.durationMs),
+					onProgress: (st) => {
+						onUpdate?.({
+							content: [{ type: "text", text: `Studio ${st.stage}: ${st.progress}%` }],
+							details: st as unknown as Record<string, unknown>,
+						});
+					},
+				});
+				payload = done.output ?? (done as unknown as Record<string, unknown>);
 			} else if (started.status === "failed" || started.status === "cancelled") {
 				const errMsg = typeof started.error === "string" && started.error
 					? started.error

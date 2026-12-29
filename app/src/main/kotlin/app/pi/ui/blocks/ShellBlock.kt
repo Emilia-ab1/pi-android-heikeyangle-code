@@ -269,6 +269,7 @@ internal fun ShellBlock(
                     ToolNotice(text = notice, copyOnTap = fullOutputPath)
                 }
                 ToolImages(item.images, onImageClick)
+                PiToolMediaCard(item = item)
 
                 ToolFooter(text = footer)
             }

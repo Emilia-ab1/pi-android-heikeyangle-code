@@ -318,5 +318,39 @@ class ActivityGroupProjectorTest {
         assertEquals(listOf("Second question", "First question"), snap4.recentPrompts)
         assertEquals(3, snap4.displayRows.size)
     }
+
+    @Test
+    fun `ActivityGroupProjector surfaces active and completed video calls in summary mediaCalls`() {
+        val readCall = ToolCall(
+            key = "tc-read",
+            ts = 1L,
+            toolCallId = "tc-read",
+            toolName = "read",
+            args = buildJsonObject { put("path", "spec.json") },
+            status = ToolStatus.Success,
+        )
+        val settledStudio = ToolCall(
+            key = "tc-studio",
+            ts = 2L,
+            toolCallId = "tc-studio",
+            toolName = "studio",
+            args = buildJsonObject { put("action", "render") },
+            status = ToolStatus.Success,
+            details = buildJsonObject { put("hostPath", "/data/user/0/app.pi/files/out.mp4") },
+        )
+        val runningPimedia = ToolCall(
+            key = "tc-bash",
+            ts = 3L,
+            toolCallId = "tc-bash",
+            toolName = "bash",
+            args = buildJsonObject { put("command", "pimedia preview spec.json") },
+            status = ToolStatus.Pending,
+            output = "[pimedia] tier2_hyperframes_oes: 28%\n",
+        )
+        val rows = ActivityGroupProjector.project(listOf(readCall, settledStudio, runningPimedia))
+        assertEquals(1, rows.size)
+        val group = rows[0] as ChatRow.ActivityGroup
+        assertEquals(listOf("tc-studio", "tc-bash"), group.summary.mediaCalls.map { it.key })
+    }
 }
 

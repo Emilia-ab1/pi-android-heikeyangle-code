@@ -79,6 +79,7 @@ object StudioGpuEffects {
         private val outputWidth: Int = 0,
         private val outputHeight: Int = 0,
         private val applyVideoDomFx: Boolean = true,
+        private val onFrameProgress: ((localMs: Long) -> Unit)? = null,
     ) : GlEffect {
 
         private val atlasBatchRetryTimeouts = longArrayOf(2500L, 5000L, 8000L)
@@ -128,6 +129,8 @@ object StudioGpuEffects {
                 private var initialized = false
                 private var staticPainted = false
                 private var lastSeekMs = Long.MIN_VALUE
+                private var lastProgressCallbackUptimeMs = 0L
+                private var lastReportedLocalMs = -1L
                 private var renderW = authoredWidth.coerceIn(64, 4096)
                 private var renderH = authoredHeight.coerceIn(64, 4096)
                 private var atlasLayout = StudioTileAtlas.AtlasLayout(1, 1, renderW, renderH)
@@ -1330,6 +1333,17 @@ object StudioGpuEffects {
                         alpha = alpha,
                         frameFxPayload = frameFxPayload,
                     )
+
+                    val progressCb = onFrameProgress
+                    if (progressCb != null && localMs > lastReportedLocalMs) {
+                        val nowUptime = android.os.SystemClock.uptimeMillis()
+                        val nearEnd = durationMs > 0L && localMs >= (durationMs - 40L)
+                        if (lastProgressCallbackUptimeMs == 0L || (nowUptime - lastProgressCallbackUptimeMs) >= 180L || nearEnd) {
+                            lastProgressCallbackUptimeMs = nowUptime
+                            lastReportedLocalMs = localMs
+                            runCatching { progressCb(localMs) }
+                        }
+                    }
                 }
 
                 override fun release() {

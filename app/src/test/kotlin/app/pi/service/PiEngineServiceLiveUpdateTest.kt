@@ -68,4 +68,17 @@ class PiEngineServiceLiveUpdateTest {
             ),
         )
     }
+
+    @Test
+    fun formatMediaStageLabel_mapsV4TiersAndSavingWithoutGalleryJargon() {
+        assertEquals("渲染中", PiEngineService.formatMediaStageLabel("tier0_passthrough", "studio_render", isZh = true))
+        assertEquals("渲染中", PiEngineService.formatMediaStageLabel("tier1_media3_hardware", "studio_render", isZh = true))
+        assertEquals("渲染中", PiEngineService.formatMediaStageLabel("tier2_hyperframes_oes", "studio_render", isZh = true))
+        assertEquals("渲染中", PiEngineService.formatMediaStageLabel("size_budget_retry_1", "studio_render", isZh = true))
+        assertEquals("Rendering", PiEngineService.formatMediaStageLabel("tier2_hyperframes_oes", "studio_render", isZh = false))
+        assertEquals("准备中", PiEngineService.formatMediaStageLabel("preparing", "studio_render", isZh = true))
+        assertEquals("保存中", PiEngineService.formatMediaStageLabel("saving_to_gallery", "studio_render", isZh = true))
+        assertEquals("保存中", PiEngineService.formatMediaStageLabel("finalizing", "studio_render", isZh = true))
+        assertEquals("Saving", PiEngineService.formatMediaStageLabel("saving_to_gallery", "studio_render", isZh = false))
+    }
 }

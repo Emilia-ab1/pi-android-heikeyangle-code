@@ -181,8 +181,10 @@ internal fun extractToolOutputMediaFile(details: JsonElement?): File? {
     val nested = obj["output"] as? JsonObject
     val candidates = listOfNotNull(
         obj["hostPath"]?.jsonPrimitive?.contentOrNull,
+        obj["outputPath"]?.jsonPrimitive?.contentOrNull,
         obj["path"]?.jsonPrimitive?.contentOrNull,
         nested?.get("hostPath")?.jsonPrimitive?.contentOrNull,
+        nested?.get("outputPath")?.jsonPrimitive?.contentOrNull,
         nested?.get("path")?.jsonPrimitive?.contentOrNull,
     )
     for (raw in candidates) {
