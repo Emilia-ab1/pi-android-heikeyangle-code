@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import app.pi.bridge.studio.StudioWebViewClockShim
 
 /**
  * Pure-JVM regression tests for render-pipeline fast paths:
@@ -419,7 +420,7 @@ class StudioRenderOptimizationTest {
     @Test
     fun `clock shim merges body transform for tiled stamp, strips inline video opacity, and walks parentElement`() {
         val html = "<html><body><div class=\"vw\"><video id=\"v1\"></video></div></body></html>"
-        val tiled1to1 = StudioGpuEffects.injectDeterministicClockShim(
+        val tiled1to1 = StudioWebViewClockShim.injectDeterministicClockShim(
             html = html,
             authoredW = 1920,
             authoredH = 1080,
@@ -439,7 +440,7 @@ class StudioRenderOptimizationTest {
         assertTrue(tiled1to1.contains("[data-start][data-end]"))
         assertFalse(tiled1to1.contains("me.style.setProperty('opacity', '0'"))
 
-        val tiledScaled = StudioGpuEffects.injectDeterministicClockShim(
+        val tiledScaled = StudioWebViewClockShim.injectDeterministicClockShim(
             html = html,
             authoredW = 1920,
             authoredH = 1080,
@@ -451,7 +452,7 @@ class StudioRenderOptimizationTest {
         assertTrue(tiledScaled.contains("height:724px!important"))
         assertTrue(tiledScaled.contains("contain:layout!important;transform-origin:0 0!important;transform:scale("))
 
-        val untiled = StudioGpuEffects.injectDeterministicClockShim(
+        val untiled = StudioWebViewClockShim.injectDeterministicClockShim(
             html = html,
             authoredW = 1920,
             authoredH = 1080,
@@ -507,7 +508,7 @@ class StudioRenderOptimizationTest {
 
     @Test
     fun `deterministic clock shim caches unchanged video state and avoids duplicate animation syncs`() {
-        val injected = StudioGpuEffects.injectDeterministicClockShim(
+        val injected = StudioWebViewClockShim.injectDeterministicClockShim(
             html = "<html><head></head><body><video src=\"a.mp4\"></video><div>text</div></body></html>",
             authoredW = 720,
             authoredH = 1280,
@@ -529,7 +530,7 @@ class StudioRenderOptimizationTest {
 
     @Test
     fun `deterministic clock shim caches zero-animation and DOM queries without per-frame reflow scans`() {
-        val injected = StudioGpuEffects.injectDeterministicClockShim(
+        val injected = StudioWebViewClockShim.injectDeterministicClockShim(
             html = "<html><head></head><body><canvas id=\"c\"></canvas></body></html>",
             authoredW = 1080,
             authoredH = 1920,

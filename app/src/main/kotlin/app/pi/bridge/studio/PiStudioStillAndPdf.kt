@@ -98,63 +98,6 @@ import kotlin.math.roundToLong
 @OptIn(UnstableApi::class, ExperimentalApi::class)
 internal object StudioStillAndPdfRenderer {
 
-    // ---- Facade delegates to StudioHtmlLayoutAuditor & StudioDirectStillRenderer ----
-
-    internal fun auditHtmlLayout(
-        context: Context,
-        ir: StudioTimelineIr.TimelineIr,
-        baseDir: File?,
-    ) : List<StudioTimelineIr.LintIssue> =
-        StudioHtmlLayoutAuditor.auditHtmlLayout(context = context, ir = ir, baseDir = baseDir)
-
-    internal fun parseLayoutAuditIssuesJson(
-        rawEvalResult: String,
-        authoredW: Int,
-        authoredH: Int,
-    ) : List<StudioTimelineIr.LintIssue> = runCatching =
-        StudioHtmlLayoutAuditor.parseLayoutAuditIssuesJson(rawEvalResult = rawEvalResult, authoredW = authoredW, authoredH = authoredH)
-
-    internal fun resolveStillTimeMs(
-        requestedTimeMs: Long,
-        ir: StudioTimelineIr.TimelineIr,
-    ) : Pair<Long, String?> =
-        StudioDirectStillRenderer.resolveStillTimeMs(requestedTimeMs = requestedTimeMs, ir = ir)
-
-    internal fun renderDirectStillBitmap(
-        context: Context,
-        compiled: PiStudioEngine.CompiledStudioJob,
-        timeMs: Long,
-        enableUltraHdr: Boolean = false,
-    ) : Bitmap =
-        StudioDirectStillRenderer.renderDirectStillBitmap(context = context, compiled = compiled, timeMs = timeMs, enableUltraHdr = enableUltraHdr)
-
-    internal fun renderDirectStillBatch(
-        context: Context,
-        compiled: PiStudioEngine.CompiledStudioJob,
-        timesMs: List<Long>,
-        enableUltraHdr: Boolean = false,
-        onFrame: (index: Int, timeMs: Long, bitmap: Bitmap) -> Unit,
-    ) =
-        StudioDirectStillRenderer.renderDirectStillBatch(context = context, compiled = compiled, timesMs = timesMs, enableUltraHdr = enableUltraHdr, onFrame = onFrame)
-
-    internal fun selectActiveClipsAtTime(
-        clips: List<StudioTimelineIr.VideoClipIr>,
-        timeMs: Long,
-        totalDurationMs: Long,
-    ) : List<StudioTimelineIr.VideoClipIr> =
-        StudioDirectStillRenderer.selectActiveClipsAtTime(clips = clips, timeMs = timeMs, totalDurationMs = totalDurationMs)
-
-    internal fun roundToEvenDim(v: Int) : Int =
-        StudioDirectStillRenderer.roundToEvenDim(v = v)
-
-    internal fun extractVerifyFramesBatch(
-        context: Context,
-        videoFile: File,
-        timestampsMs: List<Long>,
-        maxWidth: Int = 480,
-    ) : Map<Long, Bitmap> =
-        StudioDirectStillRenderer.extractVerifyFramesBatch(context = context, videoFile = videoFile, timestampsMs = timestampsMs, maxWidth = maxWidth)
-
     internal fun captureHtmlStillBitmap(
         context: Context,
         html: String,
@@ -207,7 +150,7 @@ internal object StudioStillAndPdfRenderer {
         val useHardwareRef = AtomicBoolean(false)
         val visualSeq = AtomicLong(1L)
 
-        val stripped = StudioTimelineIr.stripManagedMediaSrcForOverlay(html, stripVideo = transparentBg, stripAudio = true)
+        val stripped = StudioTimelineParsingHelpers.stripManagedMediaSrcForOverlay(html, stripVideo = transparentBg, stripAudio = true)
         val baseUrl = "https://${WebViewLocalMediaResponder.LOCAL_ASSET_DOMAIN}${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}index.html"
 
         fun postMain(delayMs: Long = 0L, block: () -> Unit) {
@@ -358,7 +301,7 @@ internal object StudioStillAndPdfRenderer {
                     if (wv.width != outW || wv.height != outH) {
                         wv.measure(View.MeasureSpec.makeMeasureSpec(outW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(outH, View.MeasureSpec.EXACTLY))
                         wv.layout(0, 0, outW, outH)
-                        StudioGpuEffects.applyDeterministicScale(wv)
+                        StudioWebViewRuntime.applyDeterministicScale(wv)
                     }
                     val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
                     bmp.eraseColor(if (transparentBg) Color.TRANSPARENT else Color.BLACK)
@@ -394,7 +337,7 @@ internal object StudioStillAndPdfRenderer {
                             runCatching { reader.acquireLatestImage()?.close() }
                         }, copyHandler)
 
-                        val createdVd = StudioGpuEffects.createRenderVirtualDisplay(
+                        val createdVd = StudioWebViewRuntime.createRenderVirtualDisplay(
                             dm, "PiStudioStill_${System.nanoTime()}", outW, outH, r.surface,
                         )
                         if (createdVd != null) {
@@ -412,7 +355,7 @@ internal object StudioStillAndPdfRenderer {
                                     super.onCreate(savedInstanceState)
                                     val contentWv = hwWvHolder.get() ?: return
                                     setContentView(contentWv, android.view.ViewGroup.LayoutParams(outW, outH))
-                                    StudioGpuEffects.configurePresentationWindow(window, outW, outH, translucent = false)
+                                    StudioWebViewRuntime.configurePresentationWindow(window, outW, outH, translucent = false)
                                 }
                             }
                             presRef.set(pres)
@@ -424,9 +367,9 @@ internal object StudioStillAndPdfRenderer {
                     }
 
                     val hostContext: Context = if (usePresentation && pres != null) {
-                        StudioGpuEffects.presentationWebViewContext(pres)
+                        StudioWebViewRuntime.presentationWebViewContext(pres)
                     } else {
-                        StudioGpuEffects.create160DpiContext(context)
+                        StudioWebViewRuntime.create160DpiContext(context)
                     }
 
                     val wv = WebView(hostContext).apply {
@@ -465,7 +408,7 @@ internal object StudioStillAndPdfRenderer {
 
                     val useScaledIframe = StudioTileAtlas.needsViewportScale(authoredW, authoredH, outW, outH) &&
                         !StudioTileAtlas.htmlUsesParentWindow(stripped)
-                    val stillSessionPrefix = if (useScaledIframe) StudioGpuEffects.nextRenderCacheSessionPrefix() else ""
+                    val stillSessionPrefix = if (useScaledIframe) StudioWebViewRuntime.nextRenderCacheSessionPrefix() else ""
                     val stillInnerPath = "${stillSessionPrefix}index.html"
                     val stillHostPath = "${stillSessionPrefix}__pi_scaled_host.html"
                     val preparedInnerHtmlRef = AtomicReference<String>("")
@@ -505,7 +448,7 @@ internal object StudioStillAndPdfRenderer {
 
                     fun startDocumentLoad() {
                         if (useScaledIframe) {
-                            val innerPrepared = StudioGpuEffects.injectDeterministicClockShim(
+                            val innerPrepared = StudioWebViewClockShim.injectDeterministicClockShim(
                                 html = stripped, authoredW = authoredW, authoredH = authoredH,
                                 renderW = authoredW, renderH = authoredH, transparentBg = transparentBg,
                                 disableWillChange = !usePresentation,
@@ -524,7 +467,7 @@ internal object StudioStillAndPdfRenderer {
                             )
                             wv.loadDataWithBaseURL(hostUrl, hostHtml, "text/html", "UTF-8", null)
                         } else {
-                            val prepared = StudioGpuEffects.injectDeterministicClockShim(
+                            val prepared = StudioWebViewClockShim.injectDeterministicClockShim(
                                 html = stripped, authoredW = authoredW, authoredH = authoredH,
                                 renderW = outW, renderH = outH, transparentBg = transparentBg,
                                 disableWillChange = !usePresentation,
@@ -537,7 +480,7 @@ internal object StudioStillAndPdfRenderer {
                         try {
                             pres.show()
                             useHardwareRef.set(true)
-                            StudioGpuEffects.awaitPresentationLayoutThen(
+                            StudioWebViewRuntime.awaitPresentationLayoutThen(
                                 wv = wv,
                                 targetW = outW,
                                 targetH = outH,
@@ -558,14 +501,14 @@ internal object StudioStillAndPdfRenderer {
                             wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                             wv.measure(View.MeasureSpec.makeMeasureSpec(outW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(outH, View.MeasureSpec.EXACTLY))
                             wv.layout(0, 0, outW, outH)
-                            StudioGpuEffects.applyDeterministicScale(wv)
+                            StudioWebViewRuntime.applyDeterministicScale(wv)
                             startDocumentLoad()
                         }
                     } else {
                         useHardwareRef.set(false)
                         wv.measure(View.MeasureSpec.makeMeasureSpec(outW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(outH, View.MeasureSpec.EXACTLY))
                         wv.layout(0, 0, outW, outH)
-                        StudioGpuEffects.applyDeterministicScale(wv)
+                        StudioWebViewRuntime.applyDeterministicScale(wv)
                         startDocumentLoad()
                     }
                 } catch (t: Throwable) {
@@ -602,7 +545,7 @@ internal object StudioStillAndPdfRenderer {
                     val reusable = timesMs.size > 1 && cachedOverlay?.isRecycled == false
                     if (reusable) {
                         val probeRaw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, false) : '1';")
-                        val probeStatus = StudioGpuEffects.parseSeekFrameDirective(probeRaw, outH).statusCode
+                        val probeStatus = StudioWebViewClockShim.parseSeekFrameDirective(probeRaw, outH).statusCode
                         if (probeStatus == 3) {
                             val copy = cachedOverlay!!.copy(Bitmap.Config.ARGB_8888, false)
                                 ?: throw IllegalStateException("静帧复用复制失败")
@@ -625,7 +568,7 @@ internal object StudioStillAndPdfRenderer {
                     // 2-pass seek: pass 1 reveals timed clips & decodes newly-visible <img>; pass 2 locks CSS/GSAP animations.
                     repeat(2) {
                         val raw = evalSync(wv, "window.__piStudioSeek ? window.__piStudioSeek($timeMs, true) : '1';")
-                        if (StudioGpuEffects.parseSeekFrameDirective(raw, outH).statusCode == 2) {
+                        if (StudioWebViewClockShim.parseSeekFrameDirective(raw, outH).statusCode == 2) {
                             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6_000L)
                             while (!disposed.get() && errRef.get() == null && System.nanoTime() < deadline) {
                                 if (evalSync(wv, "window.__piStudioSeekPending === 0 ? '1' : '0'", 1_500L)?.contains("1") == true) break
@@ -769,7 +712,7 @@ internal object StudioStillAndPdfRenderer {
 
                     if (activity != null && !activity.isFinishing && !activity.isDestroyed && dm != null) {
                         val r = ImageReader.newInstance(viewportW, 1600, PixelFormat.RGBA_8888, 2)
-                        val createdVd = StudioGpuEffects.createRenderVirtualDisplay(
+                        val createdVd = StudioWebViewRuntime.createRenderVirtualDisplay(
                             dm, "PiStudioPdf_${System.nanoTime()}", viewportW, 1600, r.surface,
                         )
                         if (createdVd != null) {
@@ -785,7 +728,7 @@ internal object StudioStillAndPdfRenderer {
                                     super.onCreate(savedInstanceState)
                                     val contentWv = pdfWvHolder.get() ?: return
                                     setContentView(contentWv, android.view.ViewGroup.LayoutParams(viewportW, 1600))
-                                    StudioGpuEffects.configurePresentationWindow(window, viewportW, 1600, translucent = false)
+                                    StudioWebViewRuntime.configurePresentationWindow(window, viewportW, 1600, translucent = false)
                                 }
                             }
                             presRef.set(pres)
@@ -796,9 +739,9 @@ internal object StudioStillAndPdfRenderer {
                     }
 
                     val hostContext: Context = if (usePresentation && pres != null) {
-                        StudioGpuEffects.presentationWebViewContext(pres)
+                        StudioWebViewRuntime.presentationWebViewContext(pres)
                     } else {
-                        StudioGpuEffects.create160DpiContext(appContext)
+                        StudioWebViewRuntime.create160DpiContext(appContext)
                     }
 
                     val wv = WebView(hostContext).apply {
@@ -855,11 +798,11 @@ internal object StudioStillAndPdfRenderer {
                         }
                     }
 
-                    val sanitizedPdfHtml = StudioGpuEffects.stripViewportMetaTags(htmlContent)
+                    val sanitizedPdfHtml = StudioWebViewClockShim.stripViewportMetaTags(htmlContent)
                     if (usePresentation && vd != null && pres != null) {
                         try {
                             pres.show()
-                            StudioGpuEffects.awaitPresentationLayoutThen(
+                            StudioWebViewRuntime.awaitPresentationLayoutThen(
                                 wv = wv,
                                 targetW = viewportW,
                                 targetH = 1600,
@@ -879,7 +822,7 @@ internal object StudioStillAndPdfRenderer {
                                 View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY),
                             )
                             wv.layout(0, 0, viewportW, 1600)
-                            StudioGpuEffects.applyDeterministicScale(wv)
+                            StudioWebViewRuntime.applyDeterministicScale(wv)
                             wv.loadDataWithBaseURL(baseUrl, sanitizedPdfHtml, "text/html", "UTF-8", null)
                         }
                     } else {
@@ -888,7 +831,7 @@ internal object StudioStillAndPdfRenderer {
                             View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY),
                         )
                         wv.layout(0, 0, viewportW, 1600)
-                        StudioGpuEffects.applyDeterministicScale(wv)
+                        StudioWebViewRuntime.applyDeterministicScale(wv)
                         wv.loadDataWithBaseURL(baseUrl, sanitizedPdfHtml, "text/html", "UTF-8", null)
                     }
                 } catch (t: Throwable) {

@@ -183,43 +183,6 @@ object StudioTimelineIr {
         }
     }
 
-    // ---- Facade delegates to StudioTimelineParsingHelpers & StudioHyperFramesCompiler ----
-
-    fun alignEven(v: Int) : Int =
-        StudioTimelineParsingHelpers.alignEven(v = v)
-
-    fun normalizeVideoMime(raw: String?) : String? =
-        StudioTimelineParsingHelpers.normalizeVideoMime(raw = raw)
-
-    fun normalizeAudioMime(raw: String?) : String? =
-        StudioTimelineParsingHelpers.normalizeAudioMime(raw = raw)
-
-    fun isHtmlStaticPromotable(html: String) : Boolean =
-        StudioTimelineParsingHelpers.isHtmlStaticPromotable(html = html)
-
-    fun compileHyperFramesHtml(
-        html: String,
-        baseDir: File? = null,
-        overrides: JSONObject? = null,
-    ) : TimelineIr =
-        StudioHyperFramesCompiler.compileHyperFramesHtml(html = html, baseDir = baseDir, overrides = overrides)
-
-    internal fun stripManagedMediaSrcForOverlay(
-        html: String,
-        stripVideo: Boolean = true,
-        stripAudio: Boolean = true,
-    ) : String =
-        StudioTimelineParsingHelpers.stripManagedMediaSrcForOverlay(html = html, stripVideo = stripVideo, stripAudio = stripAudio)
-
-    internal fun parseDurationMs(raw: String?) : Long? =
-        StudioTimelineParsingHelpers.parseDurationMs(raw = raw)
-
-    internal fun parsePositiveInt(raw: String?) : Int? =
-        StudioTimelineParsingHelpers.parsePositiveInt(raw = raw)
-
-    internal fun parseColorArgb(raw: String?, fallback: Int) : Int =
-        StudioTimelineParsingHelpers.parseColorArgb(raw = raw, fallback = fallback)
-
     /**
      * Parses a pure Media3 hardware timeline JSON (lossless cut/concat, trim, speed, scale,
      * and multi-track audio mixing). Complex visual overlays, subtitles, transitions, Lottie,

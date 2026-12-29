@@ -9,6 +9,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import app.pi.bridge.studio.StudioWebViewClockShim
+import app.pi.bridge.studio.computeSeparableGaussianPlan
 
 class StudioVideoDomBridgeTest {
 
@@ -184,7 +186,7 @@ class StudioVideoDomBridgeTest {
         val tile0 = "I~0.8~I~I~~~1~brightness(1.2)"
         val tile1 = "I~1~0,0,1,1~12,12,12,12~~~0~blur(4px)"
         val raw = "\"1|VB:$tile0;$tile1;I;\""
-        val dir = StudioGpuEffects.parseSeekFrameDirective(raw, 1080)
+        val dir = StudioWebViewClockShim.parseSeekFrameDirective(raw, 1080)
         assertEquals(1, dir.statusCode)
         val batch = dir.videoBatchPayload!!.split(';')
         assertEquals(4, batch.size)
@@ -290,7 +292,7 @@ class StudioVideoDomBridgeTest {
     @Test
     fun `injectDeterministicClockShim exposes multi-video pre-sample helpers`() {
         val html = "<!doctype html><html><head></head><body><video id='v1' src='a.mp4'></video></body></html>"
-        val injected = StudioGpuEffects.injectDeterministicClockShim(
+        val injected = StudioWebViewClockShim.injectDeterministicClockShim(
             html = html,
             authoredW = 1080,
             authoredH = 1920,
@@ -352,7 +354,7 @@ class StudioVideoDomBridgeTest {
 
     @Test
     fun `computeSeparableGaussianPlan conserves energy and pyramids large blur radii`() {
-        val small = StudioGpuEffects.computeSeparableGaussianPlan(2.0f, 1920, 1080)
+        val small = computeSeparableGaussianPlan(2.0f, 1920, 1080)
         assertEquals(0, small.downsampleSteps)
         assertEquals(1920, small.workWidth)
         assertEquals(1080, small.workHeight)
@@ -361,13 +363,13 @@ class StudioVideoDomBridgeTest {
         assertEquals(1.0f, smallSum, 1e-4f)
         assertTrue(small.pairCount in 2..6)
 
-        val large = StudioGpuEffects.computeSeparableGaussianPlan(64.0f, 1920, 1080)
+        val large = computeSeparableGaussianPlan(64.0f, 1920, 1080)
         assertTrue("Large blur should downsample pyramid", large.downsampleSteps >= 4)
         assertTrue("Effective sigma must stay <= 4.5 for 13-tap 3-sigma coverage", large.effSigma <= 4.5f)
         val largeSum = large.w0 + 2f * (large.weights0.sum() + large.weights1.sum())
         assertEquals(1.0f, largeSum, 1e-4f)
 
-        val extreme = StudioGpuEffects.computeSeparableGaussianPlan(256.0f, 1920, 1080)
+        val extreme = computeSeparableGaussianPlan(256.0f, 1920, 1080)
         assertEquals(6, extreme.downsampleSteps)
         assertTrue(extreme.workWidth >= 16 && extreme.workHeight >= 16)
         assertTrue(extreme.effSigma <= 4.5f)
@@ -471,19 +473,19 @@ class StudioVideoDomBridgeTest {
 
     @Test
     fun `computeSeparableGaussianPlan handles NaN and Infinity sigma safely`() {
-        val nanPlan = StudioGpuEffects.computeSeparableGaussianPlan(Float.NaN, 1920, 1080)
+        val nanPlan = computeSeparableGaussianPlan(Float.NaN, 1920, 1080)
         assertTrue(nanPlan.effSigma.isFinite())
         assertTrue(nanPlan.w0.isFinite() && nanPlan.w0 > 0f)
         assertEquals(0, nanPlan.downsampleSteps)
 
-        val infPlan = StudioGpuEffects.computeSeparableGaussianPlan(Float.POSITIVE_INFINITY, 1920, 1080)
+        val infPlan = computeSeparableGaussianPlan(Float.POSITIVE_INFINITY, 1920, 1080)
         assertTrue(infPlan.effSigma.isFinite())
         assertTrue(infPlan.w0.isFinite() && infPlan.w0 > 0f)
     }
 
     @Test
     fun `injectDeterministicClockShim includes W3C at-position and CSS Color 4 gradient mask parsing`() {
-        val shimmed = StudioGpuEffects.injectDeterministicClockShim(
+        val shimmed = StudioWebViewClockShim.injectDeterministicClockShim(
             html = "<html><body><video src='a.mp4'></video></body></html>",
             authoredW = 1920,
             authoredH = 1080,

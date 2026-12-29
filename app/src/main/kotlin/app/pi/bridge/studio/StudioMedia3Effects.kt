@@ -650,11 +650,11 @@ object StudioMedia3Effects {
             return BitmapOverlay.createStaticBitmapOverlay(bmp, settings)
         }
         val span = SpannableString(spec.text)
-        span.setSpan(ForegroundColorSpan(StudioTimelineIr.parseColorArgb(spec.color, 0xFFFFFFFF.toInt())), 0, span.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        span.setSpan(ForegroundColorSpan(StudioTimelineParsingHelpers.parseColorArgb(spec.color, 0xFFFFFFFF.toInt())), 0, span.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         span.setSpan(AbsoluteSizeSpan(spec.sizePx, false), 0, span.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         if (spec.bold) span.setSpan(StyleSpan(Typeface.BOLD), 0, span.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         if (spec.backgroundColor.isNotBlank()) {
-            val bg = StudioTimelineIr.parseColorArgb(spec.backgroundColor, 0)
+            val bg = StudioTimelineParsingHelpers.parseColorArgb(spec.backgroundColor, 0)
             if (bg != 0) span.setSpan(BackgroundColorSpan(bg), 0, span.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         return TextOverlay.createStaticTextOverlay(span, settings)

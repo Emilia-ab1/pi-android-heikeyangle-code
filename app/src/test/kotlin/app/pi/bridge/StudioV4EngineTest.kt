@@ -33,6 +33,12 @@ import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
+import app.pi.bridge.studio.StudioWebViewRuntime
+import app.pi.bridge.studio.StudioWebViewClockShim
+import app.pi.bridge.studio.StudioStaticOverlayEffects
+import app.pi.bridge.studio.StudioAudioTrackSequencer
+import app.pi.bridge.studio.StudioHyperFramesCompiler
+import app.pi.bridge.studio.StudioTimelineParsingHelpers
 
 /**
  * Pure-JVM unit tests for Pi Media Architecture (Streamlined 3-Tier Media3 + HyperFrames):
@@ -75,7 +81,7 @@ class StudioV4EngineTest {
                 .put("headline", "Pi Studio")
                 .put("tagline", "Zero-Copy Hardware Engine"),
         )
-        val ir = StudioTimelineIr.compileHyperFramesHtml(html, baseDir = null, overrides = overrides)
+        val ir = StudioHyperFramesCompiler.compileHyperFramesHtml(html, baseDir = null, overrides = overrides)
 
         assertEquals("launch", ir.compositionId)
         assertEquals(1080, ir.width)
@@ -114,7 +120,7 @@ class StudioV4EngineTest {
         assertFalse(ir.hasBlockingErrors())
 
         // Mutating HTML content changes SHA-256 fingerprint deterministically
-        val irChanged = StudioTimelineIr.compileHyperFramesHtml(
+        val irChanged = StudioHyperFramesCompiler.compileHyperFramesHtml(
             html.replace("Promo", "Promo v2"),
             baseDir = null,
             overrides = overrides,
@@ -131,36 +137,36 @@ class StudioV4EngineTest {
               </div>
             </body></html>
         """.trimIndent()
-        assertTrue("Static HTML title card must be promoted to Tier-1", StudioTimelineIr.isHtmlStaticPromotable(staticBanner))
+        assertTrue("Static HTML title card must be promoted to Tier-1", StudioTimelineParsingHelpers.isHtmlStaticPromotable(staticBanner))
 
         val cssAnimated = """
             <html><head><style>@keyframes pop { from { opacity: 0 } to { opacity: 1 } } .t { animation: pop 1s; }</style></head>
             <body><div class="t">Animated</div></body></html>
         """.trimIndent()
-        assertFalse("CSS @keyframes must stay on Tier-2 HyperFrames OES", StudioTimelineIr.isHtmlStaticPromotable(cssAnimated))
+        assertFalse("CSS @keyframes must stay on Tier-2 HyperFrames OES", StudioTimelineParsingHelpers.isHtmlStaticPromotable(cssAnimated))
 
         val jsSeek = """
             <html><body><div id="c">0</div><script>window.__hf = { seek(ms) { c.textContent = ms; } };</script></body></html>
         """.trimIndent()
-        assertFalse("Scripted seek HTML must stay on Tier-2 HyperFrames OES", StudioTimelineIr.isHtmlStaticPromotable(jsSeek))
+        assertFalse("Scripted seek HTML must stay on Tier-2 HyperFrames OES", StudioTimelineParsingHelpers.isHtmlStaticPromotable(jsSeek))
 
         val forcedStatic = """<div data-static="true"><script>console.log('init')</script></div>"""
-        assertTrue("Explicit data-static=true must force Tier-1 static promotion", StudioTimelineIr.isHtmlStaticPromotable(forcedStatic))
+        assertTrue("Explicit data-static=true must force Tier-1 static promotion", StudioTimelineParsingHelpers.isHtmlStaticPromotable(forcedStatic))
 
         val forcedDynamic = """<div data-dynamic="true">Static text</div>"""
-        assertFalse("Explicit data-dynamic=true must opt out of static promotion", StudioTimelineIr.isHtmlStaticPromotable(forcedDynamic))
+        assertFalse("Explicit data-dynamic=true must opt out of static promotion", StudioTimelineParsingHelpers.isHtmlStaticPromotable(forcedDynamic))
     }
 
     @Test
     fun `parseTimelineJson parses clips, audio duckWindows, MIME aliases, warns on deprecated visual fields, and has stable fingerprint`() {
         // Video & audio MIME aliases
-        assertEquals("video/hevc", StudioTimelineIr.normalizeVideoMime("h265"))
-        assertEquals("video/hevc", StudioTimelineIr.normalizeVideoMime("hevc"))
-        assertEquals("video/avc", StudioTimelineIr.normalizeVideoMime("h264"))
-        assertEquals("video/av01", StudioTimelineIr.normalizeVideoMime("av1"))
-        assertNull(StudioTimelineIr.normalizeVideoMime("auto"))
-        assertNull(StudioTimelineIr.normalizeVideoMime("invalid_codec"))
-        assertEquals("audio/mp4a-latm", StudioTimelineIr.normalizeAudioMime("aac"))
+        assertEquals("video/hevc", StudioTimelineParsingHelpers.normalizeVideoMime("h265"))
+        assertEquals("video/hevc", StudioTimelineParsingHelpers.normalizeVideoMime("hevc"))
+        assertEquals("video/avc", StudioTimelineParsingHelpers.normalizeVideoMime("h264"))
+        assertEquals("video/av01", StudioTimelineParsingHelpers.normalizeVideoMime("av1"))
+        assertNull(StudioTimelineParsingHelpers.normalizeVideoMime("auto"))
+        assertNull(StudioTimelineParsingHelpers.normalizeVideoMime("invalid_codec"))
+        assertEquals("audio/mp4a-latm", StudioTimelineParsingHelpers.normalizeAudioMime("aac"))
 
         val spec = JSONObject()
             .put("width", 1081) // odd -> must align even to 1082
@@ -424,14 +430,14 @@ class StudioV4EngineTest {
 
         assertFalse(
             "HTML with timed .clip[data-start] must NOT be promoted to single-frame static Tier-1",
-            StudioTimelineIr.isHtmlStaticPromotable(html),
+            StudioTimelineParsingHelpers.isHtmlStaticPromotable(html),
         )
 
         val overrides = JSONObject()
             .put("width", 270)
             .put("height", 480)
             .put("durationMs", 2500)
-        val ir = StudioTimelineIr.compileHyperFramesHtml(html, baseDir = null, overrides = overrides)
+        val ir = StudioHyperFramesCompiler.compileHyperFramesHtml(html, baseDir = null, overrides = overrides)
         assertEquals(270, ir.width)
         assertEquals(480, ir.height)
         assertEquals(1080, ir.authoredWidth)
@@ -443,7 +449,7 @@ class StudioV4EngineTest {
             ir.issues.any { it.rule == "dimension-mismatch" },
         )
 
-        val shimmed = StudioGpuEffects.injectDeterministicClockShim(
+        val shimmed = StudioWebViewClockShim.injectDeterministicClockShim(
             html = html,
             authoredW = 1080,
             authoredH = 1920,
@@ -484,7 +490,7 @@ class StudioV4EngineTest {
               </div>
             </body></html>
         """.trimIndent()
-        val htmlIr = StudioTimelineIr.compileHyperFramesHtml(html, baseDir = null)
+        val htmlIr = StudioHyperFramesCompiler.compileHyperFramesHtml(html, baseDir = null)
         assertEquals(1, htmlIr.videoClips.size)
         assertEquals(1000L, htmlIr.videoClips[0].timelineStartMs)
         assertEquals(2000L, htmlIr.videoClips[0].durationMs)
@@ -603,19 +609,19 @@ class StudioV4EngineTest {
     fun `StudioTimelineIr guards color parsing, NaN durations, outObj top-level fallback, escaping, traversal, and bare video wrappers`() {
         // Color parsing: #RGB, #RRGGBB, #AARRGGBB, transparent, unsupported names like "orange"
         val fallback = 0xFF112233.toInt()
-        assertEquals(0xFFFF00AA.toInt(), StudioTimelineIr.parseColorArgb("#f0a", fallback))
-        assertEquals(0xFF123456.toInt(), StudioTimelineIr.parseColorArgb("#123456", fallback))
-        assertEquals(0x80123456.toInt(), StudioTimelineIr.parseColorArgb("#80123456", fallback))
-        assertEquals(0x00000000, StudioTimelineIr.parseColorArgb("transparent", fallback))
-        assertEquals(fallback, StudioTimelineIr.parseColorArgb("orange", fallback))
+        assertEquals(0xFFFF00AA.toInt(), StudioTimelineParsingHelpers.parseColorArgb("#f0a", fallback))
+        assertEquals(0xFF123456.toInt(), StudioTimelineParsingHelpers.parseColorArgb("#123456", fallback))
+        assertEquals(0x80123456.toInt(), StudioTimelineParsingHelpers.parseColorArgb("#80123456", fallback))
+        assertEquals(0x00000000, StudioTimelineParsingHelpers.parseColorArgb("transparent", fallback))
+        assertEquals(fallback, StudioTimelineParsingHelpers.parseColorArgb("orange", fallback))
 
         // NaN / Infinity / negative durations must return null; bare HTML numbers unify as seconds
-        assertNull(StudioTimelineIr.parseDurationMs("NaN"))
-        assertNull(StudioTimelineIr.parseDurationMs("Infinity"))
-        assertNull(StudioTimelineIr.parseDurationMs("-2s"))
-        assertEquals(3000L, StudioTimelineIr.parseDurationMs("3"))
-        assertEquals(1500L, StudioTimelineIr.parseDurationMs("1.5"))
-        assertEquals(1500L, StudioTimelineIr.parseDurationMs("1500ms"))
+        assertNull(StudioTimelineParsingHelpers.parseDurationMs("NaN"))
+        assertNull(StudioTimelineParsingHelpers.parseDurationMs("Infinity"))
+        assertNull(StudioTimelineParsingHelpers.parseDurationMs("-2s"))
+        assertEquals(3000L, StudioTimelineParsingHelpers.parseDurationMs("3"))
+        assertEquals(1500L, StudioTimelineParsingHelpers.parseDurationMs("1.5"))
+        assertEquals(1500L, StudioTimelineParsingHelpers.parseDurationMs("1500ms"))
 
         // Empty/partial output sub-object must not swallow top-level durationMs / width / height
         val specWithOutObj = JSONObject()
@@ -639,7 +645,7 @@ class StudioV4EngineTest {
               </div>
             </body></html>
         """.trimIndent()
-        val varIr = StudioTimelineIr.compileHyperFramesHtml(
+        val varIr = StudioHyperFramesCompiler.compileHyperFramesHtml(
             varHtml,
             baseDir = null,
             overrides = JSONObject().put(
@@ -662,7 +668,7 @@ class StudioV4EngineTest {
               </div>
             </body></html>
         """.trimIndent()
-        val bareIr = StudioTimelineIr.compileHyperFramesHtml(bareVideoHtml, baseDir = null)
+        val bareIr = StudioHyperFramesCompiler.compileHyperFramesHtml(bareVideoHtml, baseDir = null)
         assertFalse("Bare <video> wrapper must not trigger WebView OES graphics", bareIr.hasHtmlGraphics)
 
         // inlineLocalAssets must block sibling prefix traversal (e.g. /tmp/proj vs /tmp/proj_secret)
@@ -681,7 +687,7 @@ class StudioV4EngineTest {
                   <link rel="stylesheet" href="ok.css" />
                 </head><body><div>Hi</div></body></html>
             """.trimIndent()
-            val travIr = StudioTimelineIr.compileHyperFramesHtml(travHtml, baseDir = proj)
+            val travIr = StudioHyperFramesCompiler.compileHyperFramesHtml(travHtml, baseDir = proj)
             val travAssembled = travIr.assembledHtml!!
             assertTrue("In-project CSS must be inlined", travAssembled.contains("body{color:red}"))
             assertFalse("Sibling prefix directory CSS must NOT be inlined", travAssembled.contains("LEAKED"))
@@ -957,7 +963,7 @@ class StudioV4EngineTest {
         assertTrue("Must preserve structured warning issues", warningIssues.length() >= 1)
 
         // 3. Official upstream window.__hyperframes helpers injected into deterministic clock shim
-        val shimmed = StudioGpuEffects.injectDeterministicClockShim(
+        val shimmed = StudioWebViewClockShim.injectDeterministicClockShim(
             html = "<html><body><div data-composition-id=\"r\" data-width=\"1080\" data-height=\"1920\" data-duration=\"3s\">Hi</div></body></html>",
             authoredW = 1080,
             authoredH = 1920,
@@ -974,44 +980,44 @@ class StudioV4EngineTest {
     @Test
     fun `Tier 2 transparent video overlay prefers hardware GPU when VirtualDisplay preserves alpha and auto-transparentizes video ancestors`() {
         // 1. Hardware-first GPU VirtualDisplay when alpha is preserved or unprobed; software fallback ONLY when OEM probe returns false
-        assertFalse(StudioGpuEffects.shouldUseSoftwareAlphaSurface(transparentBackground = true, virtualDisplaySupportsAlpha = true))
-        assertFalse(StudioGpuEffects.shouldUseSoftwareAlphaSurface(transparentBackground = true, virtualDisplaySupportsAlpha = null))
-        assertTrue(StudioGpuEffects.shouldUseSoftwareAlphaSurface(transparentBackground = true, virtualDisplaySupportsAlpha = false))
-        assertFalse(StudioGpuEffects.shouldUseSoftwareAlphaSurface(transparentBackground = false, virtualDisplaySupportsAlpha = false))
+        assertFalse(StudioWebViewRuntime.shouldUseSoftwareAlphaSurface(transparentBackground = true, virtualDisplaySupportsAlpha = true))
+        assertFalse(StudioWebViewRuntime.shouldUseSoftwareAlphaSurface(transparentBackground = true, virtualDisplaySupportsAlpha = null))
+        assertTrue(StudioWebViewRuntime.shouldUseSoftwareAlphaSurface(transparentBackground = true, virtualDisplaySupportsAlpha = false))
+        assertFalse(StudioWebViewRuntime.shouldUseSoftwareAlphaSurface(transparentBackground = false, virtualDisplaySupportsAlpha = false))
 
         // 1b. GPU FBO 4x4 alpha self-probe pixel validator
         val transparentRgba = ByteArray(4 * 4 * 4) // all 0 -> alpha=0 everywhere
-        assertTrue(StudioGpuEffects.isAlphaBufferTransparent(transparentRgba))
+        assertTrue(StudioWebViewClockShim.isAlphaBufferTransparent(transparentRgba))
         val opaqueBlackRgba = ByteArray(4 * 4 * 4) { idx -> if (idx % 4 == 3) 0xFF.toByte() else 0 }
-        assertFalse(StudioGpuEffects.isAlphaBufferTransparent(opaqueBlackRgba))
-        assertFalse(StudioGpuEffects.isAlphaBufferTransparent(ByteArray(0)))
+        assertFalse(StudioWebViewClockShim.isAlphaBufferTransparent(opaqueBlackRgba))
+        assertFalse(StudioWebViewClockShim.isAlphaBufferTransparent(ByteArray(0)))
 
         // 1c. Seek directive parser & dirty vertical band union for software fallback acceleration
-        val unchangedDir = StudioGpuEffects.parseSeekFrameDirective("\"3\"", 1920)
+        val unchangedDir = StudioWebViewClockShim.parseSeekFrameDirective("\"3\"", 1920)
         assertEquals(3, unchangedDir.statusCode)
-        val bandDir = StudioGpuEffects.parseSeekFrameDirective("\"1:1380:1820\"", 1920)
+        val bandDir = StudioWebViewClockShim.parseSeekFrameDirective("\"1:1380:1820\"", 1920)
         assertEquals(1, bandDir.statusCode)
         assertEquals(1380, bandDir.bandTop)
         assertEquals(1820, bandDir.bandBottom)
         // Union of previous and current subtitle bands
-        val unionBand = StudioGpuEffects.computeDirtyVerticalBand(1401, 1701, 1450, 1750, 1920)
+        val unionBand = StudioWebViewClockShim.computeDirtyVerticalBand(1401, 1701, 1450, 1750, 1920)
         assertEquals(1400, unionBand[0])
         assertEquals(1750, unionBand[1])
         // Transition from subtitle to empty frame must clear the old subtitle band
-        val clearOld = StudioGpuEffects.computeDirtyVerticalBand(1400, 1700, -1, -1, 1920)
+        val clearOld = StudioWebViewClockShim.computeDirtyVerticalBand(1400, 1700, -1, -1, 1920)
         assertEquals(1400, clearOld[0])
         assertEquals(1700, clearOld[1])
         // Consecutive empty frames require zero clearing/raster/upload
-        val bothEmpty = StudioGpuEffects.computeDirtyVerticalBand(-1, -1, -1, -1, 1920)
+        val bothEmpty = StudioWebViewClockShim.computeDirtyVerticalBand(-1, -1, -1, -1, 1920)
         assertEquals(0, bothEmpty[0])
         assertEquals(0, bothEmpty[1])
         // Band covering >=85% snaps cleanly to full frame
-        val nearlyFull = StudioGpuEffects.computeDirtyVerticalBand(0, 1700, 0, 1700, 1920)
+        val nearlyFull = StudioWebViewClockShim.computeDirtyVerticalBand(0, 1700, 0, 1700, 1920)
         assertEquals(0, nearlyFull[0])
         assertEquals(1920, nearlyFull[1])
 
         // 2. Clock shim injects transparent root CSS + video hiding + transparentizeVideoAncestors when transparentBg=true
-        val shimmedOverlay = StudioGpuEffects.injectDeterministicClockShim(
+        val shimmedOverlay = StudioWebViewClockShim.injectDeterministicClockShim(
             html = "<html><head><style>body,#root{background:#000;}</style></head><body><div id=\"root\" data-composition-id=\"main\" data-width=\"1080\" data-height=\"1920\" data-duration=\"5s\"><div class=\"wrap\" style=\"background:#111\"><video src=\"a.mp4\"></video></div><div class=\"card\">Caption</div></div></body></html>",
             authoredW = 1080,
             authoredH = 1920,
@@ -1044,7 +1050,7 @@ class StudioV4EngineTest {
             </body>
             </html>
         """.trimIndent()
-        val ir = StudioTimelineIr.compileHyperFramesHtml(htmlWithIssues, baseDir = null, overrides = null)
+        val ir = StudioHyperFramesCompiler.compileHyperFramesHtml(htmlWithIssues, baseDir = null, overrides = null)
         assertEquals(1500L, ir.videoClips[0].inMs)
         assertEquals(3, ir.videoClips[0].zIndex)
         assertEquals(2000L, ir.audioTracks[0].inMs)
@@ -1065,7 +1071,7 @@ class StudioV4EngineTest {
               </div>
             </body></html>
         """.trimIndent()
-        val styledBareIr = StudioTimelineIr.compileHyperFramesHtml(styledBareVideoHtml, baseDir = null, overrides = null)
+        val styledBareIr = StudioHyperFramesCompiler.compileHyperFramesHtml(styledBareVideoHtml, baseDir = null, overrides = null)
         assertTrue("Styled bare <video> must set hasHtmlGraphics=true so Tier 2 applies CSS FX", styledBareIr.hasHtmlGraphics)
     }
 
@@ -1368,7 +1374,7 @@ class StudioV4EngineTest {
               </div>
             </body></html>
         """.trimIndent()
-        val stripped = StudioTimelineIr.stripManagedMediaSrcForOverlay(raw, stripVideo = true, stripAudio = true)
+        val stripped = StudioTimelineParsingHelpers.stripManagedMediaSrcForOverlay(raw, stripVideo = true, stripAudio = true)
         val doc = org.jsoup.Jsoup.parse(stripped)
         val videoEl = doc.selectFirst("video#v1")
         assertNotNull("Video DOM node must remain in overlay HTML", videoEl)
@@ -1538,11 +1544,11 @@ class StudioV4EngineTest {
 
     @Test
     fun `computeStaticFadeAlpha and computeHsvHistogramRgba match exact math contracts`() {
-        assertEquals(0f, StudioGpuEffects.computeStaticFadeAlpha(0L, 4000L, 1000L, 1000L), 1e-4f)
-        assertEquals(0.5f, StudioGpuEffects.computeStaticFadeAlpha(500L, 4000L, 1000L, 1000L), 1e-4f)
-        assertEquals(1f, StudioGpuEffects.computeStaticFadeAlpha(2000L, 4000L, 1000L, 1000L), 1e-4f)
-        assertEquals(0.5f, StudioGpuEffects.computeStaticFadeAlpha(3500L, 4000L, 1000L, 1000L), 1e-4f)
-        assertEquals(0f, StudioGpuEffects.computeStaticFadeAlpha(4000L, 4000L, 1000L, 1000L), 1e-4f)
+        assertEquals(0f, StudioStaticOverlayEffects.computeStaticFadeAlpha(0L, 4000L, 1000L, 1000L), 1e-4f)
+        assertEquals(0.5f, StudioStaticOverlayEffects.computeStaticFadeAlpha(500L, 4000L, 1000L, 1000L), 1e-4f)
+        assertEquals(1f, StudioStaticOverlayEffects.computeStaticFadeAlpha(2000L, 4000L, 1000L, 1000L), 1e-4f)
+        assertEquals(0.5f, StudioStaticOverlayEffects.computeStaticFadeAlpha(3500L, 4000L, 1000L, 1000L), 1e-4f)
+        assertEquals(0f, StudioStaticOverlayEffects.computeStaticFadeAlpha(4000L, 4000L, 1000L, 1000L), 1e-4f)
 
         // Verify zero-copy RGBA ByteBuffer histogram matches ARGB IntArray histogram bit-for-bit
         val argb = intArrayOf(
@@ -1571,7 +1577,7 @@ class StudioV4EngineTest {
     @Test
     fun `injectDeterministicClockShim neutralizes will-change in software mode, flushes layout before animations, and computes stationary frame signatures`() {
         val html = "<html><head><style>.anim{will-change:transform,opacity;}</style></head><body><div class=\"anim\">字幕</div></body></html>"
-        val swShim = StudioGpuEffects.injectDeterministicClockShim(
+        val swShim = StudioWebViewClockShim.injectDeterministicClockShim(
             html = html,
             authoredW = 1080,
             authoredH = 1920,
@@ -1589,7 +1595,7 @@ class StudioV4EngineTest {
         val getAnimsIdx = swShim.indexOf("if (document.getAnimations)", startIndex = flushIdx.coerceAtLeast(0))
         assertTrue("Layout flush on clip reveal must happen BEFORE document.getAnimations() seek", flushIdx in 1 until getAnimsIdx)
 
-        val hwShim = StudioGpuEffects.injectDeterministicClockShim(
+        val hwShim = StudioWebViewClockShim.injectDeterministicClockShim(
             html = html,
             authoredW = 1080,
             authoredH = 1920,
@@ -1711,7 +1717,7 @@ class StudioV4EngineTest {
 
     @Test
     fun `deterministic clock shim implements upstream HyperFrames runtime protocol hooks`() {
-        val shimmed = StudioGpuEffects.injectDeterministicClockShim(
+        val shimmed = StudioWebViewClockShim.injectDeterministicClockShim(
             html = "<!doctype html><html><head></head><body><div data-composition-id=\"c\">hi</div></body></html>",
             authoredW = 1080,
             authoredH = 1920,
@@ -1743,7 +1749,7 @@ class StudioV4EngineTest {
             <body><div id="stage"><h1>1932 / THE EMU WAR</h1></div></body>
             </html>
         """.trimIndent()
-        val irNoDur = StudioTimelineIr.compileHyperFramesHtml(htmlNoDuration)
+        val irNoDur = StudioHyperFramesCompiler.compileHyperFramesHtml(htmlNoDuration)
         assertEquals(1920, irNoDur.width)
         assertEquals(1080, irNoDur.height)
         assertFalse("Omitted data-duration must set hasExplicitDuration=false", irNoDur.hasExplicitDuration)
@@ -1765,7 +1771,7 @@ class StudioV4EngineTest {
             <body><div>short</div></body>
             </html>
         """.trimIndent()
-        val irShort = StudioTimelineIr.compileHyperFramesHtml(htmlShort)
+        val irShort = StudioHyperFramesCompiler.compileHyperFramesHtml(htmlShort)
         assertEquals(1920, irShort.width)
         assertEquals(1080, irShort.height)
         assertEquals(5000L, irShort.durationMs)
@@ -1825,7 +1831,7 @@ class StudioV4EngineTest {
 
     @Test
     fun `clock shim decodes complete images eagerly, nudges compositor, and honors forceRepaint`() {
-        val shim = StudioGpuEffects.injectDeterministicClockShim(
+        val shim = StudioWebViewClockShim.injectDeterministicClockShim(
             html = "<html><head></head><body><img src=\"card.png\"></body></html>",
             authoredW = 1080,
             authoredH = 1920,
@@ -1847,20 +1853,20 @@ class StudioV4EngineTest {
             <html><head><style>#composition { width: 1920px; height: 1080px; } body .card { width: 400px; height: 200px; }</style></head>
             <body><div id="composition" data-composition-id="c" data-width="1920" data-height="1080" data-duration="5s"><div class="card">Hi</div></div></body></html>
         """.trimIndent()
-        val ir4k = StudioTimelineIr.compileHyperFramesHtml(html1080, overrides = JSONObject().put("width", 3840).put("height", 2160))
+        val ir4k = StudioHyperFramesCompiler.compileHyperFramesHtml(html1080, overrides = JSONObject().put("width", 3840).put("height", 2160))
         assertEquals(1920, ir4k.authoredWidth)
         assertEquals(1080, ir4k.authoredHeight)
         assertEquals(3840, ir4k.width)
         assertEquals(2160, ir4k.height)
         assertTrue(ir4k.issues.none { it.severity == "warning" && it.rule == "dimension-mismatch" })
         assertTrue(ir4k.issues.any { it.severity == "info" && it.rule == "dimension-mismatch" })
-        val shim4k = StudioGpuEffects.injectDeterministicClockShim(html1080, 1920, 1080, 3840, 2160, transparentBg = false)
+        val shim4k = StudioWebViewClockShim.injectDeterministicClockShim(html1080, 1920, 1080, 3840, 2160, transparentBg = false)
         assertTrue(shim4k.contains("width:3840px!important;height:2160px!important;"))
         assertTrue(shim4k.contains("transform-origin:0 0!important;transform:scale(2.0,2.0)!important;"))
 
         // 2. data-width="3840" data-height="2160" with unscaled 1920x1080 CSS -> auto-recovers authoredWidth=1920 + warns
         val mismatchHtml = html1080.replace("data-width=\"1920\" data-height=\"1080\"", "data-width=\"3840\" data-height=\"2160\"")
-        val irRecover = StudioTimelineIr.compileHyperFramesHtml(mismatchHtml)
+        val irRecover = StudioHyperFramesCompiler.compileHyperFramesHtml(mismatchHtml)
         assertEquals(1920, irRecover.authoredWidth)
         assertEquals(1080, irRecover.authoredHeight)
         assertEquals(3840, irRecover.width)
@@ -1872,7 +1878,7 @@ class StudioV4EngineTest {
             <html><head><style>body { width: 1920px; height: 1080px; } body .badge { width: 320px; height: 140px; }</style></head>
             <body><div class="badge">Tag</div></body></html>
         """.trimIndent()
-        val irCssOnly = StudioTimelineIr.compileHyperFramesHtml(cssOnlyHtml, overrides = JSONObject().put("width", 3840).put("height", 2160))
+        val irCssOnly = StudioHyperFramesCompiler.compileHyperFramesHtml(cssOnlyHtml, overrides = JSONObject().put("width", 3840).put("height", 2160))
         assertEquals(1920, irCssOnly.authoredWidth)
         assertEquals(1080, irCssOnly.authoredHeight)
         assertEquals(3840, irCssOnly.width)
@@ -1883,13 +1889,13 @@ class StudioV4EngineTest {
             <html><head><style>html, body { width: 100%; height: 100%; } body .card { width: 400px; height: 200px; }</style></head>
             <body><div data-composition-id="r" data-width="3840" data-height="2160" data-duration="5s"><div class="card">4K</div></div></body></html>
         """.trimIndent()
-        val irResp4k = StudioTimelineIr.compileHyperFramesHtml(responsive4k)
+        val irResp4k = StudioHyperFramesCompiler.compileHyperFramesHtml(responsive4k)
         assertEquals(3840, irResp4k.authoredWidth)
         assertEquals(2160, irResp4k.authoredHeight)
         assertTrue(irResp4k.issues.none { it.rule == "css-canvas-size-mismatch" })
 
         // 5. Aspect-ratio distortion (16:9 -> 9:16) MUST still emit severity=warning
-        val irDistort = StudioTimelineIr.compileHyperFramesHtml(html1080, overrides = JSONObject().put("width", 1080).put("height", 1920))
+        val irDistort = StudioHyperFramesCompiler.compileHyperFramesHtml(html1080, overrides = JSONObject().put("width", 1080).put("height", 1920))
         assertTrue(irDistort.issues.any { it.severity == "warning" && it.rule == "dimension-mismatch" })
     }
 
@@ -1910,7 +1916,7 @@ class StudioV4EngineTest {
             </html>
         """.trimIndent()
 
-        val shimmed = StudioGpuEffects.injectDeterministicClockShim(
+        val shimmed = StudioWebViewClockShim.injectDeterministicClockShim(
             html = native4kWithViewport,
             authoredW = 3840,
             authoredH = 2160,
@@ -1947,7 +1953,7 @@ class StudioV4EngineTest {
             </html>
         """.trimIndent()
 
-        val ir = StudioTimelineIr.compileHyperFramesHtml(html, baseDir = null)
+        val ir = StudioHyperFramesCompiler.compileHyperFramesHtml(html, baseDir = null)
         assertFalse(ir.hasBlockingErrors())
 
         // Video clip volume + ratio-eased rate lanes
@@ -1981,7 +1987,7 @@ class StudioV4EngineTest {
         assertTrue("Expected warnings for data-fx-chain and fx.* target", fxWarnings.size >= 2)
 
         // Changing volumeAutomation MUST invalidate contentFingerprint
-        val irChanged = StudioTimelineIr.compileHyperFramesHtml(html.replace("0.25", "0.5"), baseDir = null)
+        val irChanged = StudioHyperFramesCompiler.compileHyperFramesHtml(html.replace("0.25", "0.5"), baseDir = null)
         assertNotEquals(ir.contentFingerprint(), irChanged.contentFingerprint())
     }
 
@@ -2127,7 +2133,7 @@ class StudioV4EngineTest {
         assertEquals(20_000, out[28000].toInt())
 
         // Loop slice unrolling: 15s total with 6s BGM -> 3 slices (0..6s, 6..12s, 12..15s)
-        val slices = StudioMedia3Pipeline.computeLoopSliceSpecs(
+        val slices = StudioAudioTrackSequencer.computeLoopSliceSpecs(
             totalDurationMs = 15_000L,
             singleLoopDurationMs = 6_000L,
             inMs = 0L,
@@ -2141,7 +2147,7 @@ class StudioV4EngineTest {
         assertEquals(3_000L, slices[2].clipEndMs)
 
         // Speed-mapped speech interval mapping: 2x video clip at timelineStartMs=1000, source speech [1000..3000] -> output [1500..2500]
-        val mapped = StudioMedia3Pipeline.mapClipIntervalsToTimelineWindows(
+        val mapped = StudioAudioTrackSequencer.mapClipIntervalsToTimelineWindows(
             intervals = listOf(AudioDspMath.TimeIntervalMs(1000L, 3000L)),
             timelineStartMs = 1000L,
             maxTimelineDurMs = 4000L,
@@ -2191,7 +2197,7 @@ class StudioV4EngineTest {
             )
             .put("effects", JSONArray().put(JSONObject().put("type", "contrast").put("value", 0.05)))
 
-        val ir = StudioTimelineIr.compileHyperFramesHtml(overlayHtml, baseDir = null, overrides = overrides)
+        val ir = StudioHyperFramesCompiler.compileHyperFramesHtml(overlayHtml, baseDir = null, overrides = overrides)
         assertFalse("Hybrid spec should have no blocking errors: ${ir.issues}", ir.hasBlockingErrors())
         assertEquals(2, ir.videoClips.size)
         assertEquals("/workspace/a.mp4", ir.videoClips[0].src)
@@ -2232,7 +2238,7 @@ class StudioV4EngineTest {
             JSONArray().put(JSONObject().put("src", "/workspace/real.mp4")),
         )
 
-        val ir = StudioTimelineIr.compileHyperFramesHtml(htmlWithVideo, baseDir = null, overrides = overrides)
+        val ir = StudioHyperFramesCompiler.compileHyperFramesHtml(htmlWithVideo, baseDir = null, overrides = overrides)
         assertFalse(ir.hasBlockingErrors())
         assertEquals(1, ir.videoClips.size)
         assertEquals("/workspace/real.mp4", ir.videoClips[0].src)
@@ -2250,7 +2256,7 @@ class StudioV4EngineTest {
               </div>
             </body></html>
         """.trimIndent()
-        val parallelIr = StudioTimelineIr.compileHyperFramesHtml(parallelHtml, baseDir = null)
+        val parallelIr = StudioHyperFramesCompiler.compileHyperFramesHtml(parallelHtml, baseDir = null)
         assertEquals(2, parallelIr.videoClips.size)
         assertTrue(parallelIr.videoClips[0].hasExplicitTimelineStart)
         assertTrue(parallelIr.videoClips[1].hasExplicitTimelineStart)

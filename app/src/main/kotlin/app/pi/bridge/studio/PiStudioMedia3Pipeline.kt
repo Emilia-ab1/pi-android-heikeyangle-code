@@ -461,7 +461,7 @@ internal object StudioMedia3Pipeline {
             ir.videoClips.size >= 2 &&
             ir.assembledHtml.contains("<video", ignoreCase = true)
         ) {
-            StudioGpuEffects.presampleMultiVideoDomStates(
+            StudioVideoDomPresampler.presampleMultiVideoDomStates(
                 context = context,
                 html = ir.assembledHtml,
                 baseDir = baseDir,
@@ -488,7 +488,7 @@ internal object StudioMedia3Pipeline {
 
         if (container.isAudioOnly) {
             if (sortedClipPairs.isNotEmpty()) {
-                appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
+                StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
             }
         } else if (useMultiTrackCompositor) {
             val baseLaneNeedsCanvas = videoLanes.firstOrNull().orEmpty().any { entry ->
@@ -528,8 +528,8 @@ internal object StudioMedia3Pipeline {
                         cursorMs += gapMs
                     }
                     val effRect = entry.clip.rect ?: StudioTimelineIr.NormalizedRect()
-                    val boxW = StudioStillAndPdfRenderer.roundToEvenDim((effRect.w * ir.width).roundToInt().coerceIn(16, ir.width))
-                    val boxH = StudioStillAndPdfRenderer.roundToEvenDim((effRect.h * ir.height).roundToInt().coerceIn(16, ir.height))
+                    val boxW = StudioDirectStillRenderer.roundToEvenDim((effRect.w * ir.width).roundToInt().coerceIn(16, ir.width))
+                    val boxH = StudioDirectStillRenderer.roundToEvenDim((effRect.h * ir.height).roundToInt().coerceIn(16, ir.height))
                     val clipEffects = ArrayList<Effect>(2)
                     clipEffects.add(
                         Presentation.createForWidthAndHeight(boxW, boxH, Presentation.LAYOUT_SCALE_TO_FIT),
@@ -598,7 +598,7 @@ internal object StudioMedia3Pipeline {
                 )
                 compositorLaneSpecs.add(null)
             }
-            appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
+            StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
         } else {
             if (sortedClipPairs.isNotEmpty()) {
                 val hasAnyAudioClip = sortedClipPairs.any { (clip, probe) ->
@@ -661,7 +661,7 @@ internal object StudioMedia3Pipeline {
                 }
                 sequences.add(videoSeq.build())
                 if (decoupleAudio) {
-                    appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
+                    StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
                 }
             } else {
                 val blankPng = StudioTransformerRunner.ensureSolidCanvasPng(context, ir.backgroundColorArgb)
@@ -681,7 +681,7 @@ internal object StudioMedia3Pipeline {
             }
         }
 
-        appendAudioTrackSequences(
+        StudioAudioTrackSequencer.appendAudioTrackSequences(
             context = context,
             ir = ir,
             baseDir = baseDir,
@@ -819,7 +819,7 @@ internal object StudioMedia3Pipeline {
                         transparentBg = ir.videoClips.isNotEmpty(),
                     )
                     globalVideoEffects.add(
-                        StudioGpuEffects.createStaticBitmapOverlayEffect(
+                        StudioStaticOverlayEffects.createStaticBitmapOverlayEffect(
                             bitmap = staticBmp,
                             durationMs = segmentDurationMs,
                             fadeInMs = ir.staticHtmlFadeInMs,
@@ -918,107 +918,4 @@ internal object StudioMedia3Pipeline {
     }
 
 
-    // ---- Facade delegates to StudioAudioTrackSequencer & StudioTransformerRunner ----
-
-    internal fun appendDecoupledClipAudioSequences(
-        context: Context,
-        baseDir: File?,
-        clipPairs: List<Pair<StudioTimelineIr.VideoClipIr, StudioSmartPlanner.StreamProbe?>>,
-        sequences: MutableList<EditedMediaItemSequence>,
-    ) =
-        StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context = context, baseDir = baseDir, clipPairs = clipPairs, sequences = sequences)
-
-    internal fun computeLoopSliceSpecs(
-        totalDurationMs: Long,
-        singleLoopDurationMs: Long,
-        inMs: Long,
-        explicitOutMs: Long?,
-        maxLoops: Int = 64,
-    ) : List<LoopSliceSpec> =
-        StudioAudioTrackSequencer.computeLoopSliceSpecs(totalDurationMs = totalDurationMs, singleLoopDurationMs = singleLoopDurationMs, inMs = inMs, explicitOutMs = explicitOutMs, maxLoops = maxLoops)
-
-    internal fun mapClipIntervalsToTimelineWindows(
-        intervals: List<AudioDspMath.TimeIntervalMs>,
-        timelineStartMs: Long,
-        maxTimelineDurMs: Long? = null,
-        baseSpeed: Float = 1f,
-        speedSegments: List<StudioMedia3Effects.SpeedSegmentSpec> = emptyList(),
-    ) : List<LongRange> =
-        StudioAudioTrackSequencer.mapClipIntervalsToTimelineWindows(intervals = intervals, timelineStartMs = timelineStartMs, maxTimelineDurMs = maxTimelineDurMs, baseSpeed = baseSpeed, speedSegments = speedSegments)
-
-    internal fun appendAudioTrackSequences(
-        context: Context,
-        ir: StudioTimelineIr.TimelineIr,
-        baseDir: File?,
-        sequences: MutableList<EditedMediaItemSequence>,
-        clipProbes: List<StudioSmartPlanner.StreamProbe> = emptyList(),
-    ) =
-        StudioAudioTrackSequencer.appendAudioTrackSequences(context = context, ir = ir, baseDir = baseDir, sequences = sequences, clipProbes = clipProbes)
-
-    internal fun canResumeTransformerExport(
-        ir: StudioTimelineIr.TimelineIr,
-        composition: Composition,
-        container: PiMuxerFactory.OutputContainer,
-        outFile: File,
-        resumeFromFile: File?,
-    ) : Boolean =
-        StudioTransformerRunner.canResumeTransformerExport(ir = ir, composition = composition, container = container, outFile = outFile, resumeFromFile = resumeFromFile)
-
-    internal fun runTransformerSync(
-        context: Context,
-        composition: Composition,
-        ir: StudioTimelineIr.TimelineIr,
-        plan: StudioSmartPlanner.ExecutionPlan,
-        container: PiMuxerFactory.OutputContainer,
-        outFile: File,
-        job: MediaJobManager.JobHandle,
-        progressMin: Int,
-        progressMax: Int,
-        bitrateOverrideBps: Int? = null,
-        resumeFromFile: File? = null,
-    ) =
-        StudioTransformerRunner.runTransformerSync(context = context, composition = composition, ir = ir, plan = plan, container = container, outFile = outFile, job = job, progressMin = progressMin, progressMax = progressMax, bitrateOverrideBps = bitrateOverrideBps, resumeFromFile = resumeFromFile)
-
-    internal fun formatRenderError(
-        err: Throwable,
-        probes: List<StudioSmartPlanner.StreamProbe> = emptyList(),
-    ) : String =
-        StudioTransformerRunner.formatRenderError(err = err, probes = probes)
-
-    internal fun parseVerifyFrameTimes(spec: JSONObject, durationMs: Long) : List<Long> =
-        StudioTransformerRunner.parseVerifyFrameTimes(spec = spec, durationMs = durationMs)
-
-    internal fun hasOutputAudio(
-        ir: StudioTimelineIr.TimelineIr,
-        plan: StudioSmartPlanner.ExecutionPlan,
-    ) : Boolean =
-        StudioTransformerRunner.hasOutputAudio(ir = ir, plan = plan)
-
-    internal fun collectResultWarnings(
-        ir: StudioTimelineIr.TimelineIr,
-        planWarnings: List<String> = emptyList(),
-        runtimeWarnings: List<String> = emptyList(),
-    ) : Pair<List<String>, JSONArray> =
-        StudioTransformerRunner.collectResultWarnings(ir = ir, planWarnings = planWarnings, runtimeWarnings = runtimeWarnings)
-
-    internal fun attachWarnings(
-        target: JSONObject,
-        ir: StudioTimelineIr.TimelineIr,
-        plan: StudioSmartPlanner.ExecutionPlan,
-        runtimeWarnings: List<String>,
-    ) =
-        StudioTransformerRunner.attachWarnings(target = target, ir = ir, plan = plan, runtimeWarnings = runtimeWarnings)
-
-    internal fun buildResultJson(
-        context: Context,
-        outFile: File,
-        ir: StudioTimelineIr.TimelineIr,
-        plan: StudioSmartPlanner.ExecutionPlan,
-        elapsedMs: Long,
-        cacheHit: Boolean,
-        verifyFrames: List<InPipelineFrameTapEffect.CapturedFrame>,
-        parallelUsed: Int,
-        runtimeWarnings: List<String> = emptyList(),
-    ) : JSONObject =
-        StudioTransformerRunner.buildResultJson(context = context, outFile = outFile, ir = ir, plan = plan, elapsedMs = elapsedMs, cacheHit = cacheHit, verifyFrames = verifyFrames, parallelUsed = parallelUsed, runtimeWarnings = runtimeWarnings)
 }

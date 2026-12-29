@@ -99,12 +99,12 @@ internal object StudioHtmlLayoutAuditor {
             }
         }.distinct().take(4)
 
-        val stripped = StudioTimelineIr.stripManagedMediaSrcForOverlay(
+        val stripped = StudioTimelineParsingHelpers.stripManagedMediaSrcForOverlay(
             html = html,
             stripVideo = ir.videoClips.isNotEmpty(),
             stripAudio = true,
         )
-        val prepared = StudioGpuEffects.injectDeterministicClockShim(
+        val prepared = StudioWebViewClockShim.injectDeterministicClockShim(
             html = stripped,
             authoredW = authoredW,
             authoredH = authoredH,
@@ -356,7 +356,7 @@ internal object StudioHtmlLayoutAuditor {
         try {
             postMainDelayed(0L) {
                 try {
-                    val wv = WebView(StudioGpuEffects.create160DpiContext(context)).apply {
+                    val wv = WebView(StudioWebViewRuntime.create160DpiContext(context)).apply {
                         setBackgroundColor(Color.TRANSPARENT)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
@@ -374,7 +374,7 @@ internal object StudioHtmlLayoutAuditor {
                         View.MeasureSpec.makeMeasureSpec(authoredH, View.MeasureSpec.EXACTLY),
                     )
                     wv.layout(0, 0, authoredW, authoredH)
-                    StudioGpuEffects.applyDeterministicScale(wv)
+                    StudioWebViewRuntime.applyDeterministicScale(wv)
 
                     fun runAuditOnce() {
                         if (!startedAudit.compareAndSet(false, true) || disposed.get()) return

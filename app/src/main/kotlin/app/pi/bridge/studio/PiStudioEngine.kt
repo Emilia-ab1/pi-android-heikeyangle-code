@@ -115,7 +115,7 @@ object PiStudioEngine {
                     }
                 }
                 val resolvedBaseDir = baseDir
-                StudioTimelineIr.compileHyperFramesHtml(
+                StudioHyperFramesCompiler.compileHyperFramesHtml(
                     html = htmlContent,
                     baseDir = resolvedBaseDir,
                     overrides = spec,
@@ -141,8 +141,8 @@ object PiStudioEngine {
             firstClipDisplaySize = probeFirstClipDisplaySize(context, baseDir, resolvedIr.videoClips.first())
             if (!resolvedIr.hasExplicitSize && firstClipDisplaySize != null) {
                 val (dw, dh) = firstClipDisplaySize
-                val evenW = StudioTimelineIr.alignEven(dw)
-                val evenH = StudioTimelineIr.alignEven(dh)
+                val evenW = StudioTimelineParsingHelpers.alignEven(dw)
+                val evenH = StudioTimelineParsingHelpers.alignEven(dh)
                 resolvedIr = resolvedIr.copy(
                     width = evenW,
                     height = evenH,
@@ -155,8 +155,8 @@ object PiStudioEngine {
         val scaledIr = if (previewMode) {
             val scale = min(1.0, 720.0 / max(resolvedIr.width, resolvedIr.height).coerceAtLeast(1).toDouble())
             resolvedIr.copy(
-                width = StudioTimelineIr.alignEven((resolvedIr.width * scale).roundToInt().coerceAtLeast(128)),
-                height = StudioTimelineIr.alignEven((resolvedIr.height * scale).roundToInt().coerceAtLeast(128)),
+                width = StudioTimelineParsingHelpers.alignEven((resolvedIr.width * scale).roundToInt().coerceAtLeast(128)),
+                height = StudioTimelineParsingHelpers.alignEven((resolvedIr.height * scale).roundToInt().coerceAtLeast(128)),
                 fps = min(resolvedIr.fps, 24),
                 quality = "fast",
             )
@@ -499,7 +499,7 @@ object PiStudioEngine {
         }
 
         if (ir.hasHtmlGraphics && ir.assembledHtml != null && spec.optBoolean("layoutAudit", true)) {
-            allIssues.addAll(StudioStillAndPdfRenderer.auditHtmlLayout(context.applicationContext, ir, compiled.baseDir))
+            allIssues.addAll(StudioHtmlLayoutAuditor.auditHtmlLayout(context.applicationContext, ir, compiled.baseDir))
         }
 
         val issuesArr = JSONArray()
@@ -602,7 +602,7 @@ object PiStudioEngine {
                     defaultSubdir = ".pi-studio-tmp/stills_${System.currentTimeMillis()}",
                 )
                 val framesArr = JSONArray()
-                StudioStillAndPdfRenderer.renderDirectStillBatch(
+                StudioDirectStillRenderer.renderDirectStillBatch(
                     context = context.applicationContext,
                     compiled = compiled,
                     timesMs = resolved.map { it.first },
@@ -621,7 +621,7 @@ object PiStudioEngine {
                     .put("outputDir", MediaPathResolver.toGuestPath(context, outDir))
                     .put("count", framesArr.length())
                     .put("frames", framesArr)
-                StudioMedia3Pipeline.attachWarnings(result, ir, compiled.plan, resolved.mapNotNull { it.second }.distinct())
+                StudioTransformerRunner.attachWarnings(result, ir, compiled.plan, resolved.mapNotNull { it.second }.distinct())
                 return result
             }
         }
@@ -633,14 +633,14 @@ object PiStudioEngine {
             raw = explicitOut.ifBlank { ".pi-studio-tmp/studio_still_${System.currentTimeMillis()}.$ext" },
             defaultName = "studio_still_${System.currentTimeMillis()}.$ext",
         ).apply { parentFile?.mkdirs() }
-        val bmp = StudioStillAndPdfRenderer.renderDirectStillBitmap(
+        val bmp = StudioDirectStillRenderer.renderDirectStillBitmap(
             context.applicationContext,
             compiled,
             timeMs,
             enableUltraHdr = enableUltraHdr,
         )
         val result = saveFrame(bmp, outFile, timeMs)
-        StudioMedia3Pipeline.attachWarnings(result, ir, compiled.plan, listOfNotNull(stillTimeWarning))
+        StudioTransformerRunner.attachWarnings(result, ir, compiled.plan, listOfNotNull(stillTimeWarning))
         return result
     }
 
@@ -735,7 +735,7 @@ object PiStudioEngine {
                             job.updateProgress(90, "cache_hit")
                             cached.copyTo(outFile, overwrite = true)
                             val elapsed = System.currentTimeMillis() - startWallMs
-                            val hitJson = StudioMedia3Pipeline.buildResultJson(
+                            val hitJson = StudioTransformerRunner.buildResultJson(
                                 context = appContext,
                                 outFile = outFile,
                                 ir = ir,
@@ -772,7 +772,7 @@ object PiStudioEngine {
                     }
 
                     val elapsed = System.currentTimeMillis() - startWallMs
-                    val resultJson = StudioMedia3Pipeline.buildResultJson(
+                    val resultJson = StudioTransformerRunner.buildResultJson(
                         context = appContext,
                         outFile = outFile,
                         ir = ir,
@@ -827,9 +827,9 @@ object PiStudioEngine {
             if (ir.videoClips.isNotEmpty()) {
                 val sortedPairs = ir.videoClips.mapIndexed { idx, clip -> clip to plan.clipProbes.getOrNull(idx) }
                     .sortedBy { it.first.timelineStartMs }
-                StudioMedia3Pipeline.appendDecoupledClipAudioSequences(context, baseDir, sortedPairs, audioSeqs)
+                StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context, baseDir, sortedPairs, audioSeqs)
             }
-            StudioMedia3Pipeline.appendAudioTrackSequences(
+            StudioAudioTrackSequencer.appendAudioTrackSequences(
                 context = context,
                 ir = ir,
                 baseDir = baseDir,
@@ -880,7 +880,7 @@ object PiStudioEngine {
                 u.path?.takeIf { u.scheme == "file" }?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
             }.getOrNull()
         }
-        StudioMedia3Pipeline.runTransformerSync(
+        StudioTransformerRunner.runTransformerSync(
             context = context,
             composition = composition,
             ir = ir,
@@ -897,7 +897,7 @@ object PiStudioEngine {
         // overshoots >2%, perform up to 2 tight-bitrate retry passes using measured output bytes.
         if (ir.targetSizeMb != null && !container.isAudioOnly && outFile.isFile) {
             val targetBytes = (ir.targetSizeMb * 1_000_000.0).toLong().coerceAtLeast(32_000L)
-            val hasAudio = StudioMedia3Pipeline.hasOutputAudio(ir, plan)
+            val hasAudio = StudioTransformerRunner.hasOutputAudio(ir, plan)
             val aBps = StudioSmartPlanner.resolveEffectiveAudioBitrate(
                 explicitAudioBitrate = ir.audioBitrate,
                 targetSizeMb = ir.targetSizeMb,
@@ -943,7 +943,7 @@ object PiStudioEngine {
                     segmentOffsetMs = segmentOffsetMs,
                     segmentDurationMs = segmentDurationMs,
                 )
-                StudioMedia3Pipeline.runTransformerSync(
+                StudioTransformerRunner.runTransformerSync(
                     context = context,
                     composition = retryComp,
                     ir = ir,
@@ -977,7 +977,7 @@ object PiStudioEngine {
             val targets = verifyTimesMs.distinct().sorted()
             val missingTargets = targets.filter { !capturedByReq.containsKey(it) }
             val extracted = if (missingTargets.isNotEmpty()) {
-                StudioStillAndPdfRenderer.extractVerifyFramesBatch(context, outFile, missingTargets, maxWidth = 480)
+                StudioDirectStillRenderer.extractVerifyFramesBatch(context, outFile, missingTargets, maxWidth = 480)
             } else {
                 emptyMap()
             }
@@ -1022,20 +1022,20 @@ object PiStudioEngine {
         authoredW: Int,
         authoredH: Int,
     ): List<StudioTimelineIr.LintIssue> =
-        StudioStillAndPdfRenderer.parseLayoutAuditIssuesJson(rawJson, authoredW, authoredH)
+        StudioHtmlLayoutAuditor.parseLayoutAuditIssuesJson(rawJson, authoredW, authoredH)
 
     internal fun resolveStillTimeMs(
         requestedTimeMs: Long,
         ir: StudioTimelineIr.TimelineIr,
     ): Pair<Long, String?> =
-        StudioStillAndPdfRenderer.resolveStillTimeMs(requestedTimeMs, ir)
+        StudioDirectStillRenderer.resolveStillTimeMs(requestedTimeMs, ir)
 
     internal fun selectActiveClipsAtTime(
         clips: List<StudioTimelineIr.VideoClipIr>,
         timeMs: Long,
         compositionDurationMs: Long,
     ): List<StudioTimelineIr.VideoClipIr> =
-        StudioStillAndPdfRenderer.selectActiveClipsAtTime(clips, timeMs, compositionDurationMs)
+        StudioDirectStillRenderer.selectActiveClipsAtTime(clips, timeMs, compositionDurationMs)
 
     internal fun effectiveClipDurationMs(
         clip: StudioTimelineIr.VideoClipIr,
@@ -1071,17 +1071,17 @@ object PiStudioEngine {
     internal fun formatRenderError(
         t: Throwable,
         probes: List<StudioSmartPlanner.StreamProbe> = emptyList(),
-    ): String = StudioMedia3Pipeline.formatRenderError(t, probes)
+    ): String = StudioTransformerRunner.formatRenderError(t, probes)
 
     internal fun parseVerifyFrameTimes(spec: JSONObject, durationMs: Long): List<Long> =
-        StudioMedia3Pipeline.parseVerifyFrameTimes(spec, durationMs)
+        StudioTransformerRunner.parseVerifyFrameTimes(spec, durationMs)
 
     internal fun collectResultWarnings(
         ir: StudioTimelineIr.TimelineIr,
         planWarnings: List<String> = emptyList(),
         runtimeWarnings: List<String> = emptyList(),
     ): Pair<List<String>, JSONArray> =
-        StudioMedia3Pipeline.collectResultWarnings(ir, planWarnings, runtimeWarnings)
+        StudioTransformerRunner.collectResultWarnings(ir, planWarnings, runtimeWarnings)
 
     fun trimMemory(context: Context, aggressive: Boolean) {
         StudioSegmentCache.clear(context, aggressive = aggressive)
