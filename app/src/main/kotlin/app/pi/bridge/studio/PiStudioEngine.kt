@@ -137,7 +137,7 @@ object PiStudioEngine {
         }
 
         var firstClipDisplaySize: Pair<Int, Int>? = null
-        if (resolvedIr.sourceKind == "timeline" && resolvedIr.videoClips.isNotEmpty()) {
+        if ((resolvedIr.sourceKind == "timeline" || !resolvedIr.hasExplicitSize) && resolvedIr.videoClips.isNotEmpty()) {
             firstClipDisplaySize = probeFirstClipDisplaySize(context, baseDir, resolvedIr.videoClips.first())
             if (!resolvedIr.hasExplicitSize && firstClipDisplaySize != null) {
                 val (dw, dh) = firstClipDisplaySize
@@ -203,7 +203,7 @@ object PiStudioEngine {
                     } else {
                         3000L
                     }
-                val startMs = if (idx == 0 || clip.hasExplicitTimelineStart || scaledIr.sourceKind == "hyperframes_html") {
+                val startMs = if (idx == 0 || clip.hasExplicitTimelineStart) {
                     clip.timelineStartMs
                 } else {
                     cursor

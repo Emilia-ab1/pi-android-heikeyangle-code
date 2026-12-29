@@ -2148,6 +2148,114 @@ class StudioV4EngineTest {
         )
         assertEquals(listOf(1500L..2500L), mapped)
     }
+
+    @Test
+    fun `compileHyperFramesHtml wires Tier 1 clips alongside transparent HTML overlay in one pass`() {
+        val overlayHtml = """
+            <!doctype html>
+            <html>
+            <head><style>html,body{background:transparent;} .badge{position:absolute;bottom:80px;color:#fff;animation:pulse 1s infinite;} @keyframes pulse{from{opacity:0.5}to{opacity:1}}</style></head>
+            <body>
+              <div data-composition-id="root" data-width="1080" data-height="1920">
+                <div class="badge">LIVE CAPTION</div>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+        val overrides = JSONObject()
+            .put(
+                "clips",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("src", "/workspace/a.mp4")
+                            .put("inMs", 1000)
+                            .put("outMs", 3000)
+                            .put("effects", JSONArray().put(JSONObject().put("type", "brightness").put("value", 0.1))),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("src", "/workspace/b.mp4")
+                            .put("durationMs", 3000),
+                    ),
+            )
+            .put(
+                "audioTracks",
+                JSONArray().put(
+                    JSONObject()
+                        .put("src", "/workspace/bgm.m4a")
+                        .put("autoDuck", true)
+                        .put("volume", 0.35),
+                ),
+            )
+            .put("effects", JSONArray().put(JSONObject().put("type", "contrast").put("value", 0.05)))
+
+        val ir = StudioTimelineIr.compileHyperFramesHtml(overlayHtml, baseDir = null, overrides = overrides)
+        assertFalse("Hybrid spec should have no blocking errors: ${ir.issues}", ir.hasBlockingErrors())
+        assertEquals(2, ir.videoClips.size)
+        assertEquals("/workspace/a.mp4", ir.videoClips[0].src)
+        assertEquals(2000L, ir.videoClips[0].durationMs)
+        assertEquals(1, ir.videoClips[0].videoEffects.size)
+        assertFalse(ir.videoClips[0].hasExplicitTimelineStart)
+        assertEquals("/workspace/b.mp4", ir.videoClips[1].src)
+        assertEquals(2000L, ir.videoClips[1].timelineStartMs)
+        assertEquals(3000L, ir.videoClips[1].durationMs)
+        assertFalse(ir.videoClips[1].hasExplicitTimelineStart)
+        assertEquals(1, ir.audioTracks.size)
+        assertTrue(ir.audioTracks[0].autoDuck)
+        assertEquals(1, ir.videoEffects.size)
+        assertTrue(ir.hasHtmlGraphics)
+        assertTrue(ir.hasExplicitSize)
+        assertTrue(ir.hasExplicitDuration)
+        assertEquals(5000L, ir.durationMs)
+        assertTrue("No override warning when HTML has no <video>", ir.issues.none { it.rule == "clips-override-html-video" })
+        val pass = StudioSmartPlanner.PassthroughDecision(false, false, false, "has_overlays_or_html")
+        assertEquals(StudioTimelineIr.RenderTier.TIER_2_HYPERFRAMES_OES, StudioSmartPlanner.selectTier(ir, pass))
+    }
+
+    @Test
+    fun `compileHyperFramesHtml clips override strips HTML video tags with warning and defers undated size and duration`() {
+        val htmlWithVideo = """
+            <!doctype html>
+            <html>
+            <body>
+              <div data-composition-id="root">
+                <video src="/workspace/ignored.mp4" data-duration="9s"></video>
+                <div class="title">Overlay Title</div>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+        val overrides = JSONObject().put(
+            "clips",
+            JSONArray().put(JSONObject().put("src", "/workspace/real.mp4")),
+        )
+
+        val ir = StudioTimelineIr.compileHyperFramesHtml(htmlWithVideo, baseDir = null, overrides = overrides)
+        assertFalse(ir.hasBlockingErrors())
+        assertEquals(1, ir.videoClips.size)
+        assertEquals("/workspace/real.mp4", ir.videoClips[0].src)
+        assertTrue("Expected clips-override-html-video warning", ir.issues.any { it.rule == "clips-override-html-video" })
+        assertFalse("Overridden <video> tags must be removed from assembledHtml", ir.assembledHtml!!.contains("<video", ignoreCase = true))
+        assertFalse("Undated hybrid clips + overlay without data-duration must leave hasExplicitDuration=false", ir.hasExplicitDuration)
+        assertFalse("Overlay without data-width/data-height/CSS canvas must leave hasExplicitSize=false for clip matching", ir.hasExplicitSize)
+
+        // Meanwhile, pure HTML with two parallel <video> tags keeps explicit start=0 on both
+        val parallelHtml = """
+            <html><body>
+              <div data-composition-id="root" data-width="1080" data-height="1920">
+                <video id="bg" src="/workspace/bg.mp4"></video>
+                <video id="pip" src="/workspace/pip.mp4"></video>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val parallelIr = StudioTimelineIr.compileHyperFramesHtml(parallelHtml, baseDir = null)
+        assertEquals(2, parallelIr.videoClips.size)
+        assertTrue(parallelIr.videoClips[0].hasExplicitTimelineStart)
+        assertTrue(parallelIr.videoClips[1].hasExplicitTimelineStart)
+        assertEquals(0L, parallelIr.videoClips[0].timelineStartMs)
+        assertEquals(0L, parallelIr.videoClips[1].timelineStartMs)
+    }
 }
 
 

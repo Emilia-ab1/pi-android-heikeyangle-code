@@ -374,119 +374,155 @@ object StudioTimelineIr {
             sceneCursor = max(sceneCursor, explicitEndMs ?: (startMs + durMs))
         }
 
-        // Extract <video> elements for Media3 hardware decode (supports parent .clip timing inheritance)
+        // Extract <video> elements or Tier 1 JSON clips override for Media3 hardware decode
+        val overrideClipsArr = overrides?.optJSONArray("videoClips")
+            ?: overrides?.optJSONArray("clips")
+            ?: overrides?.optJSONArray("video")
         val videoClips = ArrayList<VideoClipIr>()
-        for ((idx, el) in doc.select("video").withIndex()) {
-            val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }.trim()
-            if (src.isEmpty()) {
-                issues.add(LintIssue("warning", "empty-video-src", "第 ${idx + 1} 个 <video> 缺少 src 属性。"))
-                continue
-            }
-            val parentClip = el.parents().firstOrNull { p ->
-                p != compRoot && (p.hasClass("clip") || p.hasAttr("data-clip-id") || p.hasAttr("data-scene-id"))
-            }
-            fun attrOrParent(vararg names: String): String? {
-                for (name in names) {
-                    val v = el.attr(name).trim()
-                    if (v.isNotEmpty()) return v
-                }
-                if (parentClip != null) {
-                    for (name in names) {
-                        val v = parentClip.attr(name).trim()
-                        if (v.isNotEmpty()) return v
-                    }
-                }
-                return null
-            }
-            val rawStart = attrOrParent("data-start")
-            val startMs = parseDurationMs(rawStart) ?: 0L
-            val clipId = el.id().ifBlank { "video_$idx" }
-            val parsedAuto = parseAutomationRaw(
-                raw = el.attr("data-automation"),
-                scope = "<video id=\"$clipId\">",
-                allowRate = true,
-                issues = issues,
-            )
-            val rateSegments = parsedAuto.rateSegments
-            val speed = (el.attr("data-speed").ifBlank { el.attr("data-playback-rate") }).toFloatOrNull()?.coerceIn(0.25f, 8f) ?: 1f
-            val inMs = parseDurationMs(attrOrParent("data-in", "in", "data-media-start", "data-trim-start", "data-source-start", "data-src-start")) ?: 0L
-            val rawOutMs = parseDurationMs(attrOrParent("data-out", "out", "data-trim-end", "data-source-end", "data-src-end"))
-            val rawDurMs = parseDurationMs(attrOrParent("data-duration"))
-            val outMs = rawOutMs ?: rawDurMs?.let {
-                inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(
-                    outputLocalMs = it,
-                    baseSpeed = speed,
-                    segments = rateSegments,
-                ).coerceAtLeast(1L)
-            }
-            val durMs = rawDurMs ?: rawOutMs?.let {
-                StudioMedia3Effects.computeSpeedMappedDurationMs(
-                    rawDurationMs = (it - inMs).coerceAtLeast(0L),
-                    baseSpeed = speed,
-                    segments = rateSegments,
-                )
-            }
-            val muted = el.hasAttr("muted") || el.attr("data-muted") == "true" || el.attr("data-has-audio") == "false"
-            val rawVolAttr = el.attr("data-volume").trim()
-            if (rawVolAttr.isNotEmpty()) {
-                val parsedVol = rawVolAttr.toFloatOrNull()
-                if (parsedVol == null || parsedVol < 0f || parsedVol > 3.98f) {
-                    issues.add(
-                        LintIssue(
-                            severity = "warning",
-                            rule = "media-invalid-data-volume",
-                            message = "<video id=\"$clipId\"> 的 data-volume=\"$rawVolAttr\" 无效或超出 0..3.98（1.0 = 0 dB，3.98 = +12 dB）。",
-                            fix = "请改为 0 到 3.98 之间的线性增益数字（例如 0.8 或 1.0）。",
-                        ),
-                    )
-                }
-            }
-            val vol = rawVolAttr.toFloatOrNull()?.coerceIn(0f, 3.98f) ?: 1f
-            val fadeIn = parseDurationMs(el.attr("data-fade-in")) ?: 0L
-            val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L
-            val inlineStyle = el.attr("style")
-            val parentStyle = el.parent()?.takeIf { it != compRoot && it.tagName() != "body" }?.attr("style").orEmpty()
-            val cssZRegex = Regex("""\bz-index\s*:\s*(-?\d+)""", RegexOption.IGNORE_CASE)
-            val zIdx = el.attr("data-z").toIntOrNull()
-                ?: cssZRegex.find(inlineStyle)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: cssZRegex.find(parentStyle)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: 0
-            val blendModeRegex = Regex("""\bmix-blend-mode\s*:\s*(?!normal\b|inherit\b|initial\b|unset\b)([a-z-]+)""", RegexOption.IGNORE_CASE)
-            val vidBlendMatch = blendModeRegex.find(inlineStyle) ?: blendModeRegex.find(parentStyle)
-            if (vidBlendMatch != null) {
-                val modeName = vidBlendMatch.groupValues[1]
+        var usedOverrideClips = false
+        var overrideClipsCursorMs = 0L
+        var overrideClipsAllHaveDuration = false
+        if (overrideClipsArr != null && overrideClipsArr.length() > 0) {
+            val parsedOverride = parseVideoClipsJson(overrideClipsArr, issues)
+            val htmlVideos = doc.select("video")
+            if (htmlVideos.isNotEmpty()) {
                 issues.add(
                     LintIssue(
                         severity = "warning",
-                        rule = "video-mix-blend-mode-unsupported",
-                        message = "<video id=\"$clipId\"> 使用了 mix-blend-mode: $modeName；Tier 2 支持直接对 <video> 应用 2D/3D transform、filter、clip-path、border-radius、opacity 与双停点 mask-image（含多路视频透明叠加），但不支持视频层之间或与默认纯黑画布的 mix-blend-mode 混合。",
-                        fix = "请改用 opacity、clip-path、gradient mask-image 实现叠层透明过渡，或移除 <video> 上的 mix-blend-mode（纯 HTML/Canvas 元素之间仍可正常使用 mix-blend-mode）。",
+                        rule = "clips-override-html-video",
+                        message = "同时提供了 JSON clips（${parsedOverride.clips.size} 段）与 HTML 内 <video>（${htmlVideos.size} 个）；已优先采用 JSON clips 作为底层视频轨道，HTML 仅作为透明叠加层渲染。",
+                        fix = "混合 Tier 1 + Tier 2 一次出片时，请将视频素材与剪辑/特效放在 JSON clips 中，并在 HTML 叠加层中移除 <video> 标签。",
                     ),
                 )
+                htmlVideos.remove()
             }
-            videoClips.add(
-                VideoClipIr(
-                    id = clipId,
-                    src = src,
-                    isImage = false,
-                    timelineStartMs = startMs,
-                    hasExplicitTimelineStart = rawStart != null,
-                    inMs = inMs,
-                    outMs = outMs,
-                    durationMs = durMs,
-                    hasExplicitDuration = rawDurMs != null,
-                    speed = speed,
-                    speedSegments = rateSegments,
-                    hasAudio = !muted,
-                    volume = vol,
-                    fadeInMs = fadeIn,
-                    fadeOutMs = fadeOut,
-                    rect = null,
-                    zIndex = zIdx,
-                    volumeAutomation = parsedAuto.volumePoints,
+            videoClips.addAll(parsedOverride.clips)
+            overrideClipsCursorMs = parsedOverride.cursorMs
+            overrideClipsAllHaveDuration = parsedOverride.allHaveDuration
+            usedOverrideClips = parsedOverride.clips.isNotEmpty()
+        } else {
+            for ((idx, el) in doc.select("video").withIndex()) {
+                val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }.trim()
+                if (src.isEmpty()) {
+                    issues.add(LintIssue("warning", "empty-video-src", "第 ${idx + 1} 个 <video> 缺少 src 属性。"))
+                    continue
+                }
+                val parentClip = el.parents().firstOrNull { p ->
+                    p != compRoot && (p.hasClass("clip") || p.hasAttr("data-clip-id") || p.hasAttr("data-scene-id"))
+                }
+                fun attrOrParent(vararg names: String): String? {
+                    for (name in names) {
+                        val v = el.attr(name).trim()
+                        if (v.isNotEmpty()) return v
+                    }
+                    if (parentClip != null) {
+                        for (name in names) {
+                            val v = parentClip.attr(name).trim()
+                            if (v.isNotEmpty()) return v
+                        }
+                    }
+                    return null
+                }
+                val rawStart = attrOrParent("data-start")
+                val startMs = parseDurationMs(rawStart) ?: 0L
+                val clipId = el.id().ifBlank { "video_$idx" }
+                val parsedAuto = parseAutomationRaw(
+                    raw = el.attr("data-automation"),
+                    scope = "<video id=\"$clipId\">",
+                    allowRate = true,
+                    issues = issues,
+                )
+                val rateSegments = parsedAuto.rateSegments
+                val speed = (el.attr("data-speed").ifBlank { el.attr("data-playback-rate") }).toFloatOrNull()?.coerceIn(0.25f, 8f) ?: 1f
+                val inMs = parseDurationMs(attrOrParent("data-in", "in", "data-media-start", "data-trim-start", "data-source-start", "data-src-start")) ?: 0L
+                val rawOutMs = parseDurationMs(attrOrParent("data-out", "out", "data-trim-end", "data-source-end", "data-src-end"))
+                val rawDurMs = parseDurationMs(attrOrParent("data-duration"))
+                val outMs = rawOutMs ?: rawDurMs?.let {
+                    inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(
+                        outputLocalMs = it,
+                        baseSpeed = speed,
+                        segments = rateSegments,
+                    ).coerceAtLeast(1L)
+                }
+                val durMs = rawDurMs ?: rawOutMs?.let {
+                    StudioMedia3Effects.computeSpeedMappedDurationMs(
+                        rawDurationMs = (it - inMs).coerceAtLeast(0L),
+                        baseSpeed = speed,
+                        segments = rateSegments,
+                    )
+                }
+                val muted = el.hasAttr("muted") || el.attr("data-muted") == "true" || el.attr("data-has-audio") == "false"
+                val rawVolAttr = el.attr("data-volume").trim()
+                if (rawVolAttr.isNotEmpty()) {
+                    val parsedVol = rawVolAttr.toFloatOrNull()
+                    if (parsedVol == null || parsedVol < 0f || parsedVol > 3.98f) {
+                        issues.add(
+                            LintIssue(
+                                severity = "warning",
+                                rule = "media-invalid-data-volume",
+                                message = "<video id=\"$clipId\"> 的 data-volume=\"$rawVolAttr\" 无效或超出 0..3.98（1.0 = 0 dB，3.98 = +12 dB）。",
+                                fix = "请改为 0 到 3.98 之间的线性增益数字（例如 0.8 或 1.0）。",
+                            ),
+                        )
+                    }
+                }
+                val vol = rawVolAttr.toFloatOrNull()?.coerceIn(0f, 3.98f) ?: 1f
+                val fadeIn = parseDurationMs(el.attr("data-fade-in")) ?: 0L
+                val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L
+                val inlineStyle = el.attr("style")
+                val parentStyle = el.parent()?.takeIf { it != compRoot && it.tagName() != "body" }?.attr("style").orEmpty()
+                val cssZRegex = Regex("""\bz-index\s*:\s*(-?\d+)""", RegexOption.IGNORE_CASE)
+                val zIdx = el.attr("data-z").toIntOrNull()
+                    ?: cssZRegex.find(inlineStyle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: cssZRegex.find(parentStyle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: 0
+                val blendModeRegex = Regex("""\bmix-blend-mode\s*:\s*(?!normal\b|inherit\b|initial\b|unset\b)([a-z-]+)""", RegexOption.IGNORE_CASE)
+                val vidBlendMatch = blendModeRegex.find(inlineStyle) ?: blendModeRegex.find(parentStyle)
+                if (vidBlendMatch != null) {
+                    val modeName = vidBlendMatch.groupValues[1]
+                    issues.add(
+                        LintIssue(
+                            severity = "warning",
+                            rule = "video-mix-blend-mode-unsupported",
+                            message = "<video id=\"$clipId\"> 使用了 mix-blend-mode: $modeName；Tier 2 支持直接对 <video> 应用 2D/3D transform、filter、clip-path、border-radius、opacity 与多停点 mask-image（含多路视频透明叠加），但不支持视频层之间或与默认纯黑画布的 mix-blend-mode 混合。",
+                            fix = "请改用 opacity、clip-path、gradient mask-image 实现叠层透明过渡，或移除 <video> 上的 mix-blend-mode（纯 HTML/Canvas 元素之间仍可正常使用 mix-blend-mode）。",
+                        ),
+                    )
+                }
+                videoClips.add(
+                    VideoClipIr(
+                        id = clipId,
+                        src = src,
+                        isImage = false,
+                        timelineStartMs = startMs,
+                        hasExplicitTimelineStart = true,
+                        inMs = inMs,
+                        outMs = outMs,
+                        durationMs = durMs,
+                        hasExplicitDuration = rawDurMs != null,
+                        speed = speed,
+                        speedSegments = rateSegments,
+                        hasAudio = !muted,
+                        volume = vol,
+                        fadeInMs = fadeIn,
+                        fadeOutMs = fadeOut,
+                        rect = null,
+                        zIndex = zIdx,
+                        volumeAutomation = parsedAuto.volumePoints,
+                    ),
+                )
+                if (durMs != null) declaredDurMs = max(declaredDurMs, startMs + durMs)
+            }
+        }
+        if (videoClips.size > 1 && videoClips.any { it.flattenSlowMotion }) {
+            issues.add(
+                LintIssue(
+                    severity = "error",
+                    rule = "flatten-slow-motion-multi-clip",
+                    message = "flattenSlowMotion 仅支持单片段 Composition（Media3 EditedMediaItem 限制），当前包含 ${videoClips.size} 个视频片段。",
+                    fix = "请单独对慢动作素材开启 flattenSlowMotion 导出后再拼接。",
                 ),
             )
-            if (durMs != null) declaredDurMs = max(declaredDurMs, startMs + durMs)
         }
 
         // Extract <audio> elements for Media3 hardware audio mixing
@@ -568,7 +604,7 @@ object StudioTimelineIr {
         }
 
         // Optional override audioTracks
-        overrides?.optJSONArray("audioTracks")?.let { arr ->
+        (overrides?.optJSONArray("audioTracks") ?: overrides?.optJSONArray("audio"))?.let { arr ->
             audioTracks.addAll(parseAudioTracksJson(arr, issues))
         }
         warnDeprecatedVisualFields(overrides, issues)
@@ -611,7 +647,7 @@ object StudioTimelineIr {
                 }
             )
         val assembled = doc.outerHtml()
-        val hasVideoStyling = videoClips.isNotEmpty() && StudioVideoDomBridge.hasVideoDomVisualStyling(assembled, doc)
+        val hasVideoStyling = !usedOverrideClips && videoClips.isNotEmpty() && StudioVideoDomBridge.hasVideoDomVisualStyling(assembled, doc)
         val hasHtmlGraphics = hasVisualNonEmptyElements || videoClips.isEmpty() || hasVideoStyling
 
         // Warn when <video> coexists with an explicit opaque root/body background so authors understand Tier 2 transparency
@@ -644,9 +680,23 @@ object StudioTimelineIr {
         val outObj = overrides?.optJSONObject("output")
         val explicitOverrideDurMs = (optPositiveLong(outObj, "durationMs")
             ?: optPositiveLong(overrides, "durationMs"))
-        val computedDurMs = explicitOverrideDurMs ?: max(declaredDurMs, sceneCursor)
+        val htmlDeclaredDurMs = max(declaredDurMs, sceneCursor)
+        val computedDurMs = when {
+            explicitOverrideDurMs != null -> explicitOverrideDurMs
+            htmlDeclaredDurMs > 0L && usedOverrideClips && overrideClipsAllHaveDuration -> max(htmlDeclaredDurMs, overrideClipsCursorMs)
+            htmlDeclaredDurMs > 0L -> htmlDeclaredDurMs
+            usedOverrideClips && overrideClipsAllHaveDuration -> overrideClipsCursorMs
+            else -> 0L
+        }
         val hasExplicitDuration = computedDurMs > 0L
-        val finalDurationMs = if (computedDurMs > 0L) computedDurMs else 5000L
+        val finalDurationMs = if (computedDurMs > 0L) {
+            computedDurMs
+        } else if (usedOverrideClips) {
+            overrideClipsCursorMs.coerceAtLeast(100L)
+        } else {
+            5000L
+        }
+        val hasExplicitHtmlSize = declaredW != null || declaredH != null || cssInferred != null || overrideW != null || overrideH != null
 
         val rawContainer = optNonNullString(outObj, "container") ?: optNonNullString(overrides, "container")
         val container = rawContainer.orEmpty().ifBlank { "mp4" }.lowercase(Locale.US)
@@ -710,7 +760,7 @@ object StudioTimelineIr {
             variables = vars,
             issues = issues,
             sourceKind = "hyperframes_html",
-            hasExplicitSize = true,
+            hasExplicitSize = if (usedOverrideClips) hasExplicitHtmlSize else true,
         )
     }
 
@@ -744,11 +794,112 @@ object StudioTimelineIr {
 
         warnDeprecatedVisualFields(spec, issues)
 
-        val videoClips = ArrayList<VideoClipIr>()
         val clipsArr = spec.optJSONArray("videoClips")
             ?: spec.optJSONArray("clips")
             ?: spec.optJSONArray("video")
+        val parsedClips = parseVideoClipsJson(clipsArr, issues)
+        val videoClips = parsedClips.clips
+        val cursorMs = parsedClips.cursorMs
+
+        if (videoClips.size > 1 && videoClips.any { it.flattenSlowMotion }) {
+            issues.add(
+                LintIssue(
+                    severity = "error",
+                    rule = "flatten-slow-motion-multi-clip",
+                    message = "flattenSlowMotion 仅支持单片段 Composition（Media3 EditedMediaItem 限制），当前包含 ${videoClips.size} 个视频片段。",
+                    fix = "请单独对慢动作素材开启 flattenSlowMotion 导出后再拼接。",
+                ),
+            )
+        }
+        val audioTracks = parseAudioTracksJson(spec.optJSONArray("audioTracks") ?: spec.optJSONArray("audio"), issues)
+        val globalVideoEffects = StudioMedia3Effects.parseVideoEffects(spec.optJSONArray("effects"), "effects", issues)
+        val globalAudioEffects = StudioMedia3Effects.parseAudioEffects(spec.optJSONArray("audioEffects"), "audioEffects", issues)
+        val hdrMode = normalizeHdrMode(optNonNullString(outObj, "hdrMode") ?: optNonNullString(spec, "hdrMode"))
+        val iFrameIntervalSec = (optPositiveDouble(outObj, "iFrameIntervalSec") ?: optPositiveDouble(spec, "iFrameIntervalSec"))
+            ?.toFloat()?.coerceIn(0.5f, 30f)
+        val maxBFrames = parseOptionalNonNegativeInt(outObj, "maxBFrames") ?: parseOptionalNonNegativeInt(spec, "maxBFrames")
+        val portraitEncoding = outObj?.optBoolean("portraitEncoding", false) == true || spec.optBoolean("portraitEncoding", false)
+        val retainUltraHdr = outObj?.optBoolean("retainUltraHdr", false) == true || spec.optBoolean("retainUltraHdr", false)
+        val resumeFromPath = optNonNullString(outObj, "resumeFromPath") ?: optNonNullString(spec, "resumeFromPath")
+
+        val explicitDur = optPositiveLong(outObj, "durationMs") ?: optPositiveLong(spec, "durationMs")
+        val audioEnd = audioTracks.maxOfOrNull { it.timelineStartMs + (it.durationMs ?: 0L) } ?: 0L
+        val finalDur = when {
+            explicitDur != null -> explicitDur
+            videoClips.isNotEmpty() -> cursorMs.coerceAtLeast(100L)
+            else -> if (audioEnd > 0L) audioEnd else 3000L
+        }
+
+        if (videoClips.isEmpty() && audioTracks.isEmpty()) {
+            issues.add(LintIssue("error", "empty-timeline", "时间线至少需要一个视频片段、音频轨或 HyperFrames HTML 工程。"))
+        }
+
+        val rawContainer = optNonNullString(outObj, "container") ?: optNonNullString(spec, "container")
+        val container = rawContainer.orEmpty().ifBlank { "mp4" }.lowercase(Locale.US)
+        val quality = (optNonNullString(outObj, "quality") ?: optNonNullString(spec, "quality")).orEmpty()
+            .ifBlank { "balanced" }.lowercase(Locale.US)
+        val rawVideoMime = (optNonNullString(outObj, "videoMime") ?: optNonNullString(spec, "videoMime")).orEmpty().trim()
+        val normVideoMime = normalizeVideoMime(rawVideoMime)
+        if (rawVideoMime.isNotEmpty() && !rawVideoMime.equals("auto", ignoreCase = true) && normVideoMime == null) {
+            issues.add(LintIssue("error", "unsupported-video-mime", "不支持的视频编码 videoMime：'$rawVideoMime'（支持 auto / h264 / h265 / hevc / vp8 / vp9 / av1）。"))
+        }
+        val rawAudioMime = (optNonNullString(outObj, "audioMime") ?: optNonNullString(spec, "audioMime")).orEmpty().trim()
+        val normAudioMime = normalizeAudioMime(rawAudioMime)
+        if (rawAudioMime.isNotEmpty() && !rawAudioMime.equals("auto", ignoreCase = true) && normAudioMime == null) {
+            issues.add(LintIssue("error", "unsupported-audio-mime", "不支持的音频编码 audioMime：'$rawAudioMime'（支持 auto / aac / opus / vorbis）。"))
+        }
+
+        return TimelineIr(
+            compositionId = optNonNullString(spec, "compositionId") ?: "timeline",
+            width = width,
+            height = height,
+            authoredWidth = width,
+            authoredHeight = height,
+            fps = fps,
+            durationMs = finalDur,
+            container = container,
+            hasExplicitContainer = !rawContainer.isNullOrBlank(),
+            videoMime = normVideoMime,
+            audioMime = normAudioMime,
+            quality = quality,
+            bitrate = optPositiveInt(outObj, "bitrate") ?: optPositiveInt(spec, "bitrate") ?: 0,
+            audioBitrate = optPositiveInt(outObj, "audioBitrate") ?: optPositiveInt(spec, "audioBitrate") ?: 0,
+            targetSizeMb = optPositiveDouble(outObj, "targetSizeMb") ?: optPositiveDouble(spec, "targetSizeMb"),
+            backgroundColorArgb = parseColorArgb(optNonNullString(spec, "backgroundColor"), 0xFF000000.toInt()),
+            hdrMode = hdrMode,
+            iFrameIntervalSec = iFrameIntervalSec,
+            maxBFrames = maxBFrames?.coerceIn(0, 8),
+            portraitEncoding = portraitEncoding,
+            retainUltraHdr = retainUltraHdr,
+            resumeFromPath = resumeFromPath,
+            videoClips = videoClips,
+            audioTracks = audioTracks,
+            videoEffects = globalVideoEffects,
+            audioEffects = globalAudioEffects,
+            assembledHtml = null,
+            hasHtmlGraphics = false,
+            htmlIsStaticPromotable = false,
+            issues = issues,
+            sourceKind = "timeline",
+            hasExplicitSize = hasExplicitSize,
+        )
+    }
+
+    // ----------------------------------------- Internal Parsing Helpers ----
+
+    private data class ParsedVideoClips(
+        val clips: List<VideoClipIr>,
+        val cursorMs: Long,
+        val allHaveDuration: Boolean,
+    )
+
+    private fun parseVideoClipsJson(
+        clipsArr: JSONArray?,
+        issues: MutableList<LintIssue>,
+    ): ParsedVideoClips {
+        val videoClips = ArrayList<VideoClipIr>()
         var cursorMs = 0L
+        var allHaveDuration = true
         if (clipsArr != null) {
             for (i in 0 until clipsArr.length()) {
                 val obj = clipsArr.optJSONObject(i) ?: continue
@@ -848,6 +999,7 @@ object StudioTimelineIr {
                     isImage -> 3000L
                     else -> null
                 }
+                if (durMs == null) allHaveDuration = false
 
                 val hasExplicitTimelineStart = hasExplicitTimelineKey || startMsIsTimelinePlacement
                 val timelineStartMs = when {
@@ -891,92 +1043,12 @@ object StudioTimelineIr {
                 cursorMs = max(cursorMs, clip.timelineStartMs + (durMs ?: 3000L))
             }
         }
-
-        if (videoClips.size > 1 && videoClips.any { it.flattenSlowMotion }) {
-            issues.add(
-                LintIssue(
-                    severity = "error",
-                    rule = "flatten-slow-motion-multi-clip",
-                    message = "flattenSlowMotion 仅支持单片段 Composition（Media3 EditedMediaItem 限制），当前包含 ${videoClips.size} 个视频片段。",
-                    fix = "请单独对慢动作素材开启 flattenSlowMotion 导出后再拼接。",
-                ),
-            )
-        }
-        val audioTracks = parseAudioTracksJson(spec.optJSONArray("audioTracks") ?: spec.optJSONArray("audio"), issues)
-        val globalVideoEffects = StudioMedia3Effects.parseVideoEffects(spec.optJSONArray("effects"), "effects", issues)
-        val globalAudioEffects = StudioMedia3Effects.parseAudioEffects(spec.optJSONArray("audioEffects"), "audioEffects", issues)
-        val hdrMode = normalizeHdrMode(optNonNullString(outObj, "hdrMode") ?: optNonNullString(spec, "hdrMode"))
-        val iFrameIntervalSec = (optPositiveDouble(outObj, "iFrameIntervalSec") ?: optPositiveDouble(spec, "iFrameIntervalSec"))
-            ?.toFloat()?.coerceIn(0.5f, 30f)
-        val maxBFrames = parseOptionalNonNegativeInt(outObj, "maxBFrames") ?: parseOptionalNonNegativeInt(spec, "maxBFrames")
-        val portraitEncoding = outObj?.optBoolean("portraitEncoding", false) == true || spec.optBoolean("portraitEncoding", false)
-        val retainUltraHdr = outObj?.optBoolean("retainUltraHdr", false) == true || spec.optBoolean("retainUltraHdr", false)
-        val resumeFromPath = optNonNullString(outObj, "resumeFromPath") ?: optNonNullString(spec, "resumeFromPath")
-
-        val explicitDur = optPositiveLong(outObj, "durationMs") ?: optPositiveLong(spec, "durationMs")
-        val audioEnd = audioTracks.maxOfOrNull { it.timelineStartMs + (it.durationMs ?: 0L) } ?: 0L
-        val finalDur = when {
-            explicitDur != null -> explicitDur
-            videoClips.isNotEmpty() -> cursorMs.coerceAtLeast(100L)
-            else -> if (audioEnd > 0L) audioEnd else 3000L
-        }
-
-        if (videoClips.isEmpty() && audioTracks.isEmpty()) {
-            issues.add(LintIssue("error", "empty-timeline", "时间线至少需要一个视频片段、音频轨或 HyperFrames HTML 工程。"))
-        }
-
-        val rawContainer = optNonNullString(outObj, "container") ?: optNonNullString(spec, "container")
-        val container = rawContainer.orEmpty().ifBlank { "mp4" }.lowercase(Locale.US)
-        val quality = (optNonNullString(outObj, "quality") ?: optNonNullString(spec, "quality")).orEmpty()
-            .ifBlank { "balanced" }.lowercase(Locale.US)
-        val rawVideoMime = (optNonNullString(outObj, "videoMime") ?: optNonNullString(spec, "videoMime")).orEmpty().trim()
-        val normVideoMime = normalizeVideoMime(rawVideoMime)
-        if (rawVideoMime.isNotEmpty() && !rawVideoMime.equals("auto", ignoreCase = true) && normVideoMime == null) {
-            issues.add(LintIssue("error", "unsupported-video-mime", "不支持的视频编码 videoMime：'$rawVideoMime'（支持 auto / h264 / h265 / hevc / vp8 / vp9 / av1）。"))
-        }
-        val rawAudioMime = (optNonNullString(outObj, "audioMime") ?: optNonNullString(spec, "audioMime")).orEmpty().trim()
-        val normAudioMime = normalizeAudioMime(rawAudioMime)
-        if (rawAudioMime.isNotEmpty() && !rawAudioMime.equals("auto", ignoreCase = true) && normAudioMime == null) {
-            issues.add(LintIssue("error", "unsupported-audio-mime", "不支持的音频编码 audioMime：'$rawAudioMime'（支持 auto / aac / opus / vorbis）。"))
-        }
-
-        return TimelineIr(
-            compositionId = optNonNullString(spec, "compositionId") ?: "timeline",
-            width = width,
-            height = height,
-            authoredWidth = width,
-            authoredHeight = height,
-            fps = fps,
-            durationMs = finalDur,
-            container = container,
-            hasExplicitContainer = !rawContainer.isNullOrBlank(),
-            videoMime = normVideoMime,
-            audioMime = normAudioMime,
-            quality = quality,
-            bitrate = optPositiveInt(outObj, "bitrate") ?: optPositiveInt(spec, "bitrate") ?: 0,
-            audioBitrate = optPositiveInt(outObj, "audioBitrate") ?: optPositiveInt(spec, "audioBitrate") ?: 0,
-            targetSizeMb = optPositiveDouble(outObj, "targetSizeMb") ?: optPositiveDouble(spec, "targetSizeMb"),
-            backgroundColorArgb = parseColorArgb(optNonNullString(spec, "backgroundColor"), 0xFF000000.toInt()),
-            hdrMode = hdrMode,
-            iFrameIntervalSec = iFrameIntervalSec,
-            maxBFrames = maxBFrames?.coerceIn(0, 8),
-            portraitEncoding = portraitEncoding,
-            retainUltraHdr = retainUltraHdr,
-            resumeFromPath = resumeFromPath,
-            videoClips = videoClips,
-            audioTracks = audioTracks,
-            videoEffects = globalVideoEffects,
-            audioEffects = globalAudioEffects,
-            assembledHtml = null,
-            hasHtmlGraphics = false,
-            htmlIsStaticPromotable = false,
-            issues = issues,
-            sourceKind = "timeline",
-            hasExplicitSize = hasExplicitSize,
+        return ParsedVideoClips(
+            clips = videoClips,
+            cursorMs = cursorMs,
+            allHaveDuration = videoClips.isNotEmpty() && allHaveDuration,
         )
     }
-
-    // ----------------------------------------- Internal Parsing Helpers ----
 
     private fun normalizeHdrMode(raw: String?): String = when (raw?.trim()?.lowercase(Locale.US).orEmpty()) {
         "keep", "keep_hdr" -> "keep"

@@ -302,4 +302,49 @@ class StudioVideoDomBridgeTest {
         assertTrue(injected.contains("window.__piPresampleAllVideoStates"))
         assertTrue(injected.contains("__piExtractVideoStateFor"))
     }
+
+    @Test
+    fun `multi-stop linear and radial gradient masks parse 2, 3, and 4 stops and reset cleanly`() {
+        val out = StudioVideoDomBridge.VideoGpuTransformState.mutableIdentity()
+
+        // 3-stop linear gradient: transparent (0) -> black (0.5) -> transparent (1.0)
+        StudioVideoDomBridge.parseVideoTransformPayloadInto("I~1~I~I~~L:0,1,0,0.5,0,1,1,0~0~", 1080, out)
+        assertTrue(out.hasTransformOrClip)
+        assertEquals(StudioVideoDomBridge.MASK_LINEAR, out.maskType)
+        assertEquals(0f, out.mask0[3], 1e-5f) // s0
+        assertEquals(0.5f, out.mask1[0], 1e-5f) // s1
+        assertEquals(0f, out.mask1[1], 1e-5f) // a0
+        assertEquals(1f, out.mask1[2], 1e-5f) // a1
+        assertEquals(3f, out.mask1[3], 1e-5f) // stopCount
+        assertEquals(1f, out.mask2[0], 1e-5f) // s2
+        assertEquals(0f, out.mask2[2], 1e-5f) // a2
+
+        // 4-stop linear feathered band: transparent 0%, black 15%, black 85%, transparent 100%
+        StudioVideoDomBridge.parseVideoTransformPayloadInto("I~1~I~I~~L:1,0,0,0.15,0,1,0.85,1,1,0~0~", 1080, out)
+        assertEquals(StudioVideoDomBridge.MASK_LINEAR, out.maskType)
+        assertEquals(4f, out.mask1[3], 1e-5f)
+        assertEquals(0.15f, out.mask1[0], 1e-5f)
+        assertEquals(0.85f, out.mask2[0], 1e-5f)
+        assertEquals(1f, out.mask2[1], 1e-5f)
+        assertEquals(1f, out.mask2[2], 1e-5f)
+        assertEquals(0f, out.mask2[3], 1e-5f)
+
+        // 3-stop radial gradient
+        StudioVideoDomBridge.parseVideoTransformPayloadInto("I~1~I~I~~R:0.5,0.5,0,0.28284,0,1,0.7071,0~0~", 1080, out)
+        assertEquals(StudioVideoDomBridge.MASK_RADIAL, out.maskType)
+        assertEquals(2f, out.mask0[0], 1e-5f)
+        assertEquals(3f, out.mask1[3], 1e-5f)
+        assertEquals(0.28284f, out.mask1[0], 1e-4f)
+        assertEquals(0.7071f, out.mask2[0], 1e-4f)
+        assertEquals(0f, out.mask2[2], 1e-5f)
+
+        // Clearing back to identity must reset mask0, mask1, and mask2
+        StudioVideoDomBridge.parseVideoTransformPayloadInto("I", 1080, out)
+        assertEquals(StudioVideoDomBridge.MASK_NONE, out.maskType)
+        assertEquals(0f, out.mask0[0], 1e-5f)
+        assertEquals(0f, out.mask1[3], 1e-5f)
+        assertEquals(1f, out.mask2[0], 1e-5f)
+        assertEquals(1f, out.mask2[3], 1e-5f)
+    }
 }
+

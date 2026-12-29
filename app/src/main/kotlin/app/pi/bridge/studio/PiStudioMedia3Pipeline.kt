@@ -516,7 +516,8 @@ internal object StudioMedia3Pipeline {
         val multiVideoFxTable = if (
             useMultiTrackCompositor &&
             ir.assembledHtml != null &&
-            ir.videoClips.size >= 2
+            ir.videoClips.size >= 2 &&
+            ir.assembledHtml.contains("<video", ignoreCase = true)
         ) {
             StudioGpuEffects.presampleMultiVideoDomStates(
                 context = context,

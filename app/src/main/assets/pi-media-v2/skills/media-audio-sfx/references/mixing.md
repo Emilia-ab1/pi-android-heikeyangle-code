@@ -1,6 +1,6 @@
 # Mixing on Pi Android (Media3 Hardware Audio Pipeline)
 
-On Pi Android, all `<audio>` and `<video>` audio streams are decoded, mixed, automated, and ducked natively by **Jetpack Media3 1.11.1** (`GainProcessor`, `SpeedProvider`, `SonicAudioProcessor`, `SilenceSkippingAudioProcessor`, `ChannelMixingAudioProcessor`, `ChannelMappingAudioProcessor`) — shared by both Tier 1 Timeline JSON and Tier 2 HyperFrames HTML.
+On Pi Android, all `<audio>` and `<video>` audio streams are decoded, mixed, automated, and ducked natively by **Jetpack Media3** (`GainProcessor`, `SpeedProvider`, `SonicAudioProcessor`, `SilenceSkippingAudioProcessor`, `ChannelMixingAudioProcessor`, `ChannelMappingAudioProcessor`) — shared by both Tier 1 Timeline JSON and Tier 2 HyperFrames HTML.
 
 ## Level and fades
 

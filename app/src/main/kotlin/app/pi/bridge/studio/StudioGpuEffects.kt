@@ -268,7 +268,8 @@ uniform vec4 uVideoPoly1;          // (v2.xy, v3.xy)
 uniform vec4 uVideoPoly2;          // (v4.xy, v5.xy)
 uniform vec4 uVideoPoly3;          // (v6.xy, v7.xy)
 uniform vec4 uVideoMask0;          // (maskType, dx/cx, dy/cy, s0/r0)
-uniform vec4 uVideoMask1;          // (s1/r1, a0, a1, 0)
+uniform vec4 uVideoMask1;          // (s1/r1, a0, a1, stopCount)
+uniform vec4 uVideoMask2;          // (s2/r2, s3/r3, a2, a3)
 uniform vec4 uVideoColorRow0;
 uniform vec4 uVideoColorRow1;
 uniform vec4 uVideoColorRow2;
@@ -458,8 +459,21 @@ void main() {
             float tVal = (uVideoMask0.x < 1.5)
                 ? (dot(domUv - vec2(0.5), uVideoMask0.yz) + 0.5)
                 : (length(vec2(rd.x * mAsp, rd.y)) / rNorm);
-            float u = clamp((tVal - uVideoMask0.w) / max(uVideoMask1.x - uVideoMask0.w, 0.0001), 0.0, 1.0);
-            gradMask = mix(uVideoMask1.y, uVideoMask1.z, u);
+            float s0 = uVideoMask0.w;
+            float s1 = uVideoMask1.x;
+            float a0 = uVideoMask1.y;
+            float a1 = uVideoMask1.z;
+            float stopCount = uVideoMask1.w;
+            if (stopCount <= 2.5 || tVal <= s1) {
+                float u0 = clamp((tVal - s0) / max(s1 - s0, 0.0001), 0.0, 1.0);
+                gradMask = mix(a0, a1, u0);
+            } else if (stopCount <= 3.5 || tVal <= uVideoMask2.x) {
+                float u1 = clamp((tVal - s1) / max(uVideoMask2.x - s1, 0.0001), 0.0, 1.0);
+                gradMask = mix(a1, uVideoMask2.z, u1);
+            } else {
+                float u2 = clamp((tVal - uVideoMask2.x) / max(uVideoMask2.y - uVideoMask2.x, 0.0001), 0.0, 1.0);
+                gradMask = mix(uVideoMask2.z, uVideoMask2.w, u2);
+            }
         }
 
         float vAlpha = clamp(inBounds * clipMask * gradMask * uVideoInvRow0.w, 0.0, 1.0);
@@ -492,7 +506,7 @@ void main() {
     /**
      * Standalone per-video DOM CSS FX shader used in Media3 multi-track compositing (2+ overlapping
      * `<video>` clips). Applies the exact same projective homography, screen/local SDF clip-path,
-     * 2-stop gradient mask, 9-tap blur, and 3x4 color filter as [OES_COMPOSITE_FRAG_SHADER], but
+     * multi-stop gradient mask (up to 4 stops), 9-tap blur, and 3x4 color filter as [OES_COMPOSITE_FRAG_SHADER], but
      * outputs straight RGBA alpha (`vec4(sampled, vAlpha)` / `vec4(0.0)`) so Media3's native
      * `DefaultVideoCompositor` (`GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA`) composites upper videos
      * cleanly over lower video tracks with zero dark halo and zero shared WebView contention.
@@ -520,7 +534,8 @@ uniform vec4 uVideoPoly1;          // (x2, y2, x3, y3)
 uniform vec4 uVideoPoly2;          // (x4, y4, x5, y5)
 uniform vec4 uVideoPoly3;          // (x6, y6, x7, y7)
 uniform vec4 uVideoMask0;          // (maskType, dx/cx, dy/cy, s0/r0)
-uniform vec4 uVideoMask1;          // (s1/r1, a0, a1, 0)
+uniform vec4 uVideoMask1;          // (s1/r1, a0, a1, stopCount)
+uniform vec4 uVideoMask2;          // (s2/r2, s3/r3, a2, a3)
 uniform vec4 uVideoColorRow0;      // (m00, m01, m02, t0)
 uniform vec4 uVideoColorRow1;      // (m10, m11, m12, t1)
 uniform vec4 uVideoColorRow2;      // (m20, m21, m22, t2)
@@ -656,8 +671,21 @@ void main() {
         float tVal = (uVideoMask0.x < 1.5)
             ? (dot(domUv - vec2(0.5), uVideoMask0.yz) + 0.5)
             : (length(vec2(rd.x * mAsp, rd.y)) / rNorm);
-        float u = clamp((tVal - uVideoMask0.w) / max(uVideoMask1.x - uVideoMask0.w, 0.0001), 0.0, 1.0);
-        gradMask = mix(uVideoMask1.y, uVideoMask1.z, u);
+        float s0 = uVideoMask0.w;
+        float s1 = uVideoMask1.x;
+        float a0 = uVideoMask1.y;
+        float a1 = uVideoMask1.z;
+        float stopCount = uVideoMask1.w;
+        if (stopCount <= 2.5 || tVal <= s1) {
+            float u0 = clamp((tVal - s0) / max(s1 - s0, 0.0001), 0.0, 1.0);
+            gradMask = mix(a0, a1, u0);
+        } else if (stopCount <= 3.5 || tVal <= uVideoMask2.x) {
+            float u1 = clamp((tVal - s1) / max(uVideoMask2.x - s1, 0.0001), 0.0, 1.0);
+            gradMask = mix(a1, uVideoMask2.z, u1);
+        } else {
+            float u2 = clamp((tVal - uVideoMask2.x) / max(uVideoMask2.y - uVideoMask2.x, 0.0001), 0.0, 1.0);
+            gradMask = mix(uVideoMask2.z, uVideoMask2.w, u2);
+        }
     }
 
     float vAlpha = clamp(inBounds * clipMask * gradMask * uVideoInvRow0.w, 0.0, 1.0);
@@ -2574,6 +2602,7 @@ void main() {
                                 }
                                 activeProgram.setFloatsUniform("uVideoMask0", vidState.mask0)
                                 activeProgram.setFloatsUniform("uVideoMask1", vidState.mask1)
+                                activeProgram.setFloatsUniform("uVideoMask2", vidState.mask2)
                             }
                         }
                         activeProgram.bindAttributesAndUniforms()
@@ -3462,18 +3491,20 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   function __piParseColorAlpha(tok){
     var s = String(tok || '').trim().toLowerCase();
     if (!s || s === 'transparent') return 0;
-    var rgba = /rgba?\(([^)]+)\)/.exec(s);
-    if (rgba) {
-      var parts = rgba[1].split(/[,\s\/]+/).filter(Boolean);
+    var fn = /(?:rgba?|hsla?)\(([^)]+)\)/.exec(s);
+    if (fn) {
+      var parts = fn[1].split(/[,\s\/]+/).filter(Boolean);
       if (parts.length >= 4) {
         var a = parts[3];
-        return a.indexOf('%') >= 0 ? Math.max(0, Math.min(1, parseFloat(a)/100)) : Math.max(0, Math.min(1, parseFloat(a)));
+        var av = a.indexOf('%') >= 0 ? (parseFloat(a) / 100) : parseFloat(a);
+        return isFinite(av) ? Math.max(0, Math.min(1, av)) : 1;
       }
       return 1;
     }
     if (s[0] === '#' && (s.length === 5 || s.length === 9)) {
       var hex = s.length === 5 ? (s[4]+s[4]) : s.slice(7, 9);
-      return parseInt(hex, 16) / 255;
+      var hv = parseInt(hex, 16);
+      return isFinite(hv) ? Math.max(0, Math.min(1, hv / 255)) : 1;
     }
     return 1;
   }
@@ -3491,18 +3522,138 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   }
   function __piParseMaskGradient(maskStr){
     if (!maskStr || maskStr === 'none') return '';
-    var inner = __piExtractFnInner(maskStr, 'linear-gradient');
-    if (inner !== null) {
-      var args = [];
-      var depth = 0, cur = '';
-      for (var i = 0; i < inner.length; i++) {
-        var ch = inner[i];
+    function splitTopArgs(str){
+      var out = [], depth = 0, cur = '';
+      for (var i = 0; i < str.length; i++) {
+        var ch = str[i];
         if (ch === '(') depth++;
         else if (ch === ')') depth--;
-        if (ch === ',' && depth === 0) { args.push(cur.trim()); cur = ''; }
+        if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; }
         else cur += ch;
       }
-      if (cur.trim()) args.push(cur.trim());
+      if (cur.trim()) out.push(cur.trim());
+      return out;
+    }
+    function splitTopWords(str){
+      var out = [], depth = 0, cur = '';
+      for (var i = 0; i < str.length; i++) {
+        var ch = str[i];
+        if (ch === '(') depth++;
+        else if (ch === ')') depth--;
+        if (depth === 0 && /\s/.test(ch)) {
+          if (cur) { out.push(cur); cur = ''; }
+        } else {
+          cur += ch;
+        }
+      }
+      if (cur) out.push(cur);
+      return out;
+    }
+    function evalPw(t, sub){
+      if (t <= sub[0][0]) return sub[0][1];
+      for (var k = 1; k < sub.length; k++) {
+        if (t <= sub[k][0] || k === sub.length - 1) {
+          var span = sub[k][0] - sub[k - 1][0];
+          var u = span > 1e-5 ? Math.max(0, Math.min(1, (t - sub[k - 1][0]) / span)) : 1;
+          return sub[k - 1][1] + (sub[k][1] - sub[k - 1][1]) * u;
+        }
+      }
+      return sub[sub.length - 1][1];
+    }
+    function parseStops(rawArgs, startIdx, posScale){
+      var stops = [];
+      for (var i = startIdx; i < rawArgs.length; i++) {
+        var toks = splitTopWords(rawArgs[i]);
+        if (!toks.length) continue;
+        var posList = [], colToks = [];
+        for (var ti = 0; ti < toks.length; ti++) {
+          var tk = toks[ti];
+          if (/^-?\d+(?:\.\d+)?%$/.test(tk)) {
+            posList.push(parseFloat(tk) / 100);
+          } else if (/^0(?:px|em|rem)?$/i.test(tk)) {
+            posList.push(0);
+          } else {
+            colToks.push(tk);
+          }
+        }
+        if (!colToks.length) continue;
+        var alpha = __piParseColorAlpha(colToks.join(' '));
+        if (!posList.length) {
+          stops.push([null, alpha]);
+        } else {
+          var lim = Math.min(posList.length, 2);
+          for (var pi = 0; pi < lim; pi++) stops.push([posList[pi], alpha]);
+        }
+      }
+      if (stops.length < 2) return null;
+      if (stops[0][0] === null) stops[0][0] = 0;
+      if (stops[stops.length - 1][0] === null) stops[stops.length - 1][0] = 1;
+      var maxPos = stops[0][0];
+      for (var ci = 1; ci < stops.length; ci++) {
+        if (stops[ci][0] !== null) {
+          if (stops[ci][0] < maxPos) stops[ci][0] = maxPos;
+          else maxPos = stops[ci][0];
+        }
+      }
+      var prevIdx = 0;
+      for (var fi = 1; fi < stops.length; fi++) {
+        if (stops[fi][0] !== null) {
+          if (fi - prevIdx > 1) {
+            var pA = stops[prevIdx][0], pB = stops[fi][0], cnt = fi - prevIdx;
+            for (var mi = prevIdx + 1; mi < fi; mi++) {
+              stops[mi][0] = pA + (pB - pA) * ((mi - prevIdx) / cnt);
+            }
+          }
+          prevIdx = fi;
+        }
+      }
+      if (posScale !== 1) {
+        for (var sc = 0; sc < stops.length; sc++) stops[sc][0] *= posScale;
+      }
+      if (stops.length > 16) {
+        var sampled = [stops[0]];
+        for (var si = 1; si < 15; si++) {
+          sampled.push(stops[Math.round(si * (stops.length - 1) / 15)]);
+        }
+        sampled.push(stops[stops.length - 1]);
+        stops = sampled;
+      }
+      if (stops.length > 4) {
+        var n = stops.length;
+        var bestErr = 1e9, bestA = 1, bestB = n - 2;
+        for (var a = 1; a < n - 2; a++) {
+          for (var b = a + 1; b < n - 1; b++) {
+            var cand = [stops[0], stops[a], stops[b], stops[n - 1]];
+            var maxErr = 0;
+            for (var m = 1; m < n - 1; m++) {
+              var err = Math.abs(stops[m][1] - evalPw(stops[m][0], cand));
+              if (err > maxErr) maxErr = err;
+            }
+            if (maxErr < bestErr - 1e-6) {
+              bestErr = maxErr;
+              bestA = a;
+              bestB = b;
+            }
+          }
+        }
+        stops = [stops[0], stops[bestA], stops[bestB], stops[n - 1]];
+      }
+      return stops;
+    }
+    function formatMaskToken(prefix, p0, p1, stops){
+      var vals;
+      if (stops.length === 2) {
+        vals = [p0, p1, stops[0][0], stops[1][0], stops[0][1], stops[1][1]];
+      } else if (stops.length === 3) {
+        vals = [p0, p1, stops[0][0], stops[1][0], stops[0][1], stops[1][1], stops[2][0], stops[2][1]];
+      } else {
+        vals = [p0, p1, stops[0][0], stops[1][0], stops[0][1], stops[1][1], stops[2][0], stops[3][0], stops[2][1], stops[3][1]];
+      }
+      return prefix + vals.map(__piFmt5).join(',');
+    }
+    var inner = __piExtractFnInner(maskStr, 'linear-gradient');
+    if (inner !== null) {
+      var args = splitTopArgs(inner);
       if (args.length < 2) return '';
       var dx = 0, dy = 1, stopStart = 0;
       var first = args[0].toLowerCase();
@@ -3517,33 +3668,18 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var rad = __piParseAngleRad(first);
         dx = Math.sin(rad); dy = -Math.cos(rad);
       }
-      if (args.length - stopStart < 2) return '';
-      function parseStop(st, defPos){
-        var pm = /(\d+(?:\.\d+)?)\s*%/.exec(st);
-        var pos = pm ? (parseFloat(pm[1]) / 100) : defPos;
-        var col = pm ? st.slice(0, pm.index).trim() : st.trim();
-        return [pos, __piParseColorAlpha(col)];
-      }
-      var st0 = parseStop(args[stopStart], 0);
-      var st1 = parseStop(args[args.length - 1], 1);
-      return 'L:' + [dx, dy, st0[0], st1[0], st0[1], st1[1]].map(__piFmt5).join(',');
+      var lStops = parseStops(args, stopStart, 1);
+      if (!lStops) return '';
+      return formatMaskToken('L:', dx, dy, lStops);
     }
     var innerR = __piExtractFnInner(maskStr, 'radial-gradient');
     if (innerR !== null) {
-      var rargs = [];
-      var rdepth = 0, rcur = '';
-      for (var ri = 0; ri < innerR.length; ri++) {
-        var rch = innerR[ri];
-        if (rch === '(') rdepth++;
-        else if (rch === ')') rdepth--;
-        if (rch === ',' && rdepth === 0) { rargs.push(rcur.trim()); rcur = ''; }
-        else rcur += rch;
-      }
-      if (rcur.trim()) rargs.push(rcur.trim());
+      var rargs = splitTopArgs(innerR);
       if (rargs.length < 2) return '';
       var cx = 0.5, cy = 0.5, rStart = 0;
       var rf = rargs[0].toLowerCase();
-      if (rf.indexOf('circle') >= 0 || rf.indexOf('ellipse') >= 0 || rf.indexOf('at ') >= 0) {
+      if (rf.indexOf('circle') >= 0 || rf.indexOf('ellipse') >= 0 || rf.indexOf('at ') >= 0 ||
+          rf.indexOf('closest-') >= 0 || rf.indexOf('farthest-') >= 0) {
         rStart = 1;
         var atM = /at\s+([^\s]+)(?:\s+([^\s]+))?/.exec(rf);
         if (atM) {
@@ -3552,16 +3688,9 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
           cy = cyT.indexOf('%') >= 0 ? parseFloat(cyT)/100 : (cyT==='top'?0:(cyT==='bottom'?1:0.5));
         }
       }
-      if (rargs.length - rStart < 2) return '';
-      function parseRStop(st, defPos){
-        var pm = /(\d+(?:\.\d+)?)\s*%/.exec(st);
-        var pos = pm ? (parseFloat(pm[1]) / 100) : defPos;
-        var col = pm ? st.slice(0, pm.index).trim() : st.trim();
-        return [pos * 0.7071, __piParseColorAlpha(col)];
-      }
-      var rs0 = parseRStop(rargs[rStart], 0);
-      var rs1 = parseRStop(rargs[rargs.length - 1], 1);
-      return 'R:' + [cx, cy, rs0[0], rs1[0], rs0[1], rs1[1]].map(__piFmt5).join(',');
+      var rStops = parseStops(rargs, rStart, 0.7071);
+      if (!rStops) return '';
+      return formatMaskToken('R:', cx, cy, rStops);
     }
     return '';
   }
@@ -4665,6 +4794,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
                         }
                         prog.setFloatsUniform("uVideoMask0", vidState.mask0)
                         prog.setFloatsUniform("uVideoMask1", vidState.mask1)
+                        prog.setFloatsUniform("uVideoMask2", vidState.mask2)
                         prog.setFloatsUniform("uVideoColorRow0", vidState.colorRow0)
                         prog.setFloatsUniform("uVideoColorRow1", vidState.colorRow1)
                         prog.setFloatsUniform("uVideoColorRow2", vidState.colorRow2)

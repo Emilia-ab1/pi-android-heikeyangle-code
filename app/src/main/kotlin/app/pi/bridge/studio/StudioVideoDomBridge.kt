@@ -18,7 +18,7 @@ import kotlin.math.sin
  * - Local-space rotated/shaped `clip-path` (`inset`, `xywh`, `rect`, `circle`, `ellipse`, `polygon` <= 8 verts)
  * - W3C Filter Effects Level 1 (`brightness`, `contrast`, `saturate`, `grayscale`, `sepia`,
  *   `hue-rotate`, `invert`, `opacity`, `blur`) with LRU compilation cache
- * - 2-stop `mask-image` (`linear-gradient` / `radial-gradient`) feathering
+ * - Multi-stop `mask-image` (`linear-gradient` / `radial-gradient`, up to 4 stops) feathering
  * - W3C separable `mix-blend-mode` compositing against the video backdrop color (`uVideoBgAndMeta.rgb`)
  */
 internal object StudioVideoDomBridge {
@@ -93,7 +93,8 @@ internal object StudioVideoDomBridge {
         var clipShapeRadii: FloatArray, // local rounded-rect 4 corners (rTR, rBR, rTL, rBL) normalized by clipBoxH
         var polyPts: FloatArray,      // 16 floats = 8 (x,y) vertices packed into 4 vec4s
         var mask0: FloatArray,        // (maskType, dx/cx, dy/cy, s0/r0)
-        var mask1: FloatArray,        // (s1/r1, a0, a1, 0)
+        var mask1: FloatArray,        // (s1/r1, a0, a1, stopCount)
+        var mask2: FloatArray,        // (s2/r2, s3/r3, a2, a3)
         var colorRow0: FloatArray,    // (m00, m01, m02, t0)
         var colorRow1: FloatArray,    // (m10, m11, m12, t1)
         var colorRow2: FloatArray,    // (m20, m21, m22, t2)
@@ -119,6 +120,7 @@ internal object StudioVideoDomBridge {
                 polyPts = FloatArray(MAX_POLYGON_VERTICES * 2),
                 mask0 = floatArrayOf(0f, 0f, 0f, 0f),
                 mask1 = floatArrayOf(1f, 1f, 1f, 0f),
+                mask2 = floatArrayOf(1f, 1f, 1f, 1f),
                 colorRow0 = floatArrayOf(1f, 0f, 0f, 0f),
                 colorRow1 = floatArrayOf(0f, 1f, 0f, 0f),
                 colorRow2 = floatArrayOf(0f, 0f, 1f, 0f),
@@ -145,6 +147,7 @@ internal object StudioVideoDomBridge {
                 polyPts = FloatArray(MAX_POLYGON_VERTICES * 2),
                 mask0 = floatArrayOf(0f, 0f, 0f, 0f),
                 mask1 = floatArrayOf(1f, 1f, 1f, 0f),
+                mask2 = floatArrayOf(1f, 1f, 1f, 1f),
                 colorRow0 = floatArrayOf(1f, 0f, 0f, 0f),
                 colorRow1 = floatArrayOf(0f, 1f, 0f, 0f),
                 colorRow2 = floatArrayOf(0f, 0f, 1f, 0f),
@@ -409,6 +412,7 @@ internal object StudioVideoDomBridge {
             out.clipShapeRadii[0] = 0f; out.clipShapeRadii[1] = 0f; out.clipShapeRadii[2] = 0f; out.clipShapeRadii[3] = 0f
             out.mask0[0] = 0f; out.mask0[1] = 0f; out.mask0[2] = 0f; out.mask0[3] = 0f
             out.mask1[0] = 1f; out.mask1[1] = 1f; out.mask1[2] = 1f; out.mask1[3] = 0f
+            out.mask2[0] = 1f; out.mask2[1] = 1f; out.mask2[2] = 1f; out.mask2[3] = 1f
             out.colorRow0[0] = 1f; out.colorRow0[1] = 0f; out.colorRow0[2] = 0f; out.colorRow0[3] = 0f
             out.colorRow1[0] = 0f; out.colorRow1[1] = 1f; out.colorRow1[2] = 0f; out.colorRow1[3] = 0f
             out.colorRow2[0] = 0f; out.colorRow2[1] = 0f; out.colorRow2[2] = 1f; out.colorRow2[3] = 0f
@@ -575,10 +579,15 @@ internal object StudioVideoDomBridge {
             }
         }
 
-        // 2-stop gradient mask (linear or radial)
+        // Multi-stop gradient mask (linear or radial, 2..4 stops)
+        // Wire formats:
+        //   6 vals (2 stops): dx/cx, dy/cy, s0, s1, a0, a1
+        //   8 vals (3 stops): dx/cx, dy/cy, s0, s1, a0, a1, s2, a2
+        //  10 vals (4 stops): dx/cx, dy/cy, s0, s1, a0, a1, s2, s3, a2, a3
         var maskType = MASK_NONE
         out.mask0[0] = 0f; out.mask0[1] = 0f; out.mask0[2] = 0f; out.mask0[3] = 0f
         out.mask1[0] = 1f; out.mask1[1] = 1f; out.mask1[2] = 1f; out.mask1[3] = 0f
+        out.mask2[0] = 1f; out.mask2[1] = 1f; out.mask2[2] = 1f; out.mask2[3] = 1f
         val maskToken = parts.getOrNull(5)?.trim().orEmpty()
         if (maskToken.length >= 2 && maskToken[1] == ':') {
             val mk = maskToken[0]
@@ -590,13 +599,42 @@ internal object StudioVideoDomBridge {
                     else -> MASK_NONE
                 }
                 if (maskType != MASK_NONE) {
+                    val s0 = parseFloatSafe(mv[2], 0f)
+                    val s1 = parseFloatSafe(mv[3], 1f)
+                    val a0 = parseFloatSafe(mv[4], 1f).coerceIn(0f, 1f)
+                    val a1 = parseFloatSafe(mv[5], 0f).coerceIn(0f, 1f)
                     out.mask0[0] = maskType.toFloat()
                     out.mask0[1] = parseFloatSafe(mv[0], 0f)
                     out.mask0[2] = parseFloatSafe(mv[1], 1f)
-                    out.mask0[3] = parseFloatSafe(mv[2], 0f)
-                    out.mask1[0] = parseFloatSafe(mv[3], 1f)
-                    out.mask1[1] = parseFloatSafe(mv[4], 1f).coerceIn(0f, 1f)
-                    out.mask1[2] = parseFloatSafe(mv[5], 0f).coerceIn(0f, 1f)
+                    out.mask0[3] = s0
+                    out.mask1[0] = s1
+                    out.mask1[1] = a0
+                    out.mask1[2] = a1
+                    if (mv.size >= 10) {
+                        val s2 = parseFloatSafe(mv[6], s1)
+                        val s3 = parseFloatSafe(mv[7], s2)
+                        val a2 = parseFloatSafe(mv[8], a1).coerceIn(0f, 1f)
+                        val a3 = parseFloatSafe(mv[9], a2).coerceIn(0f, 1f)
+                        out.mask1[3] = 4f
+                        out.mask2[0] = s2
+                        out.mask2[1] = s3
+                        out.mask2[2] = a2
+                        out.mask2[3] = a3
+                    } else if (mv.size >= 8) {
+                        val s2 = parseFloatSafe(mv[6], 1f)
+                        val a2 = parseFloatSafe(mv[7], a1).coerceIn(0f, 1f)
+                        out.mask1[3] = 3f
+                        out.mask2[0] = s2
+                        out.mask2[1] = s2
+                        out.mask2[2] = a2
+                        out.mask2[3] = a2
+                    } else {
+                        out.mask1[3] = 2f
+                        out.mask2[0] = s1
+                        out.mask2[1] = s1
+                        out.mask2[2] = a1
+                        out.mask2[3] = a1
+                    }
                 }
             }
         }
