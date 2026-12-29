@@ -338,64 +338,6 @@ internal object StudioMedia3Pipeline {
         }
     }
 
-    internal fun appendDecoupledClipAudioSequences(
-        context: Context,
-        baseDir: File?,
-        clipPairs: List<Pair<StudioTimelineIr.VideoClipIr, StudioSmartPlanner.StreamProbe?>>,
-        sequences: MutableList<EditedMediaItemSequence>,
-    ) {
-        for ((clip, probe) in clipPairs) {
-            if (!clip.hasAudio || clip.isImage) continue
-            if (probe != null && probe.valid && !probe.hasAudio) continue
-            val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src)
-            val mBuilder = MediaItem.Builder().setUri(uri)
-            val hasExplicitTrim = clip.inMs > 0L || clip.outMs != null || clip.hasExplicitDuration
-            val effOutMs = if (hasExplicitTrim) {
-                clip.outMs ?: clip.durationMs?.let {
-                    clip.inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(it, clip.speed, clip.speedSegments).coerceAtLeast(1L)
-                }
-            } else {
-                null
-            }
-            if (hasExplicitTrim) {
-                val cfg = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.inMs.coerceAtLeast(0L))
-                if (effOutMs != null && effOutMs > clip.inMs) cfg.setEndPositionMs(effOutMs)
-                mBuilder.setClippingConfiguration(cfg.build())
-            }
-            val procs = ArrayList<AudioProcessor>()
-            val clipDur = effectiveClipDurationMs(clip, probe)
-            StudioMedia3Effects.buildVolumeAutomationGainProcessor(clip.volumeAutomation)?.let {
-                procs.add(it)
-            }
-            val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
-                volume = clip.volume,
-                fadeInMs = clip.fadeInMs,
-                fadeOutMs = clip.fadeOutMs,
-                durationMs = clipDur,
-                timelineStartMs = clip.timelineStartMs,
-            )
-            if (!gainProc.isNoOp()) procs.add(gainProc)
-            if (clip.audioEffects.isNotEmpty()) {
-                procs.addAll(StudioMedia3Effects.buildAudioProcessors(clip.audioEffects))
-            }
-            val speedProvider = StudioMedia3Effects.buildSpeedProvider(clip.speed, clip.speedSegments)
-            val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
-            if (clip.timelineStartMs > 0L) {
-                seqBuilder.addGap(clip.timelineStartMs * 1000L)
-            }
-            seqBuilder.addItem(
-                EditedMediaItem.Builder(mBuilder.build())
-                    .setRemoveVideo(true)
-                    .setFlattenForSlowMotion(clip.flattenSlowMotion && !hasExplicitTrim && clipPairs.size == 1)
-                    .apply {
-                        if (speedProvider != null) setSpeed(SpeedParameters(speedProvider, clip.maintainPitch))
-                        if (procs.isNotEmpty()) setEffects(Effects(procs, emptyList()))
-                    }
-                    .build(),
-            )
-            sequences.add(seqBuilder.build())
-        }
-    }
 
     internal fun buildMedia3Composition(
         context: Context,
@@ -404,7 +346,7 @@ internal object StudioMedia3Pipeline {
         baseDir: File?,
         container: PiMuxerFactory.OutputContainer,
         tempFiles: MutableList<File>,
-        frameTap: StudioGpuEffects.InPipelineFrameTapEffect? = null,
+        frameTap: InPipelineFrameTapEffect? = null,
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
         forceNoPassthrough: Boolean = false,
@@ -449,7 +391,7 @@ internal object StudioMedia3Pipeline {
                 StudioMedia3Effects.buildVolumeAutomationGainProcessor(clip.volumeAutomation)?.let {
                     clipAudioProcs.add(it)
                 }
-                val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
+                val gainProc = StudioAudioGainFadeProcessor(
                     volume = clip.volume,
                     fadeInMs = clip.fadeInMs,
                     fadeOutMs = clip.fadeOutMs,
@@ -563,7 +505,7 @@ internal object StudioMedia3Pipeline {
             val frontToBackLanes = videoLanes.asReversed()
             for ((revIdx, lane) in frontToBackLanes.withIndex()) {
                 val isBackmostOpaqueLane = !baseLaneNeedsCanvas && revIdx == frontToBackLanes.lastIndex
-                val spacerPng = ensureSolidCanvasPng(
+                val spacerPng = StudioTransformerRunner.ensureSolidCanvasPng(
                     context,
                     if (isBackmostOpaqueLane) ir.backgroundColorArgb else Color.TRANSPARENT,
                 )
@@ -598,7 +540,7 @@ internal object StudioMedia3Pipeline {
                         multiVideoFxTable!!.clipHasAnyFx(entry.clip.id, origIdx)
                     ) {
                         clipEffects.add(
-                            StudioGpuEffects.StudioPerVideoDomFxEffect(
+                            StudioPerVideoDomFxEffect(
                                 clipId = entry.clip.id,
                                 clipIndex = origIdx,
                                 clipStartMs = entry.startMs,
@@ -638,7 +580,7 @@ internal object StudioMedia3Pipeline {
 
             // Backmost solid background canvas added LAST so DefaultCompositorGlProgram draws it first (underneath all lanes)
             if (baseLaneNeedsCanvas) {
-                val bgPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                val bgPng = StudioTransformerRunner.ensureSolidCanvasPng(context, ir.backgroundColorArgb)
                 val bgItem = MediaItem.Builder()
                     .setUri(Uri.fromFile(bgPng))
                     .setImageDurationMs(segmentDurationMs.coerceAtLeast(100L))
@@ -687,7 +629,7 @@ internal object StudioMedia3Pipeline {
                 for ((clip, probe) in sortedClipPairs) {
                     val gapMs = clip.timelineStartMs - cursorMs
                     if (gapMs > 16L && !isPassthrough) {
-                        val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                        val blankPng = StudioTransformerRunner.ensureSolidCanvasPng(context, ir.backgroundColorArgb)
                         val gapMediaItem = MediaItem.Builder()
                             .setUri(Uri.fromFile(blankPng))
                             .setImageDurationMs(gapMs.coerceAtLeast(1L))
@@ -705,7 +647,7 @@ internal object StudioMedia3Pipeline {
                 }
                 val trailingMs = ir.durationMs - cursorMs
                 if (trailingMs > 50L && !isPassthrough) {
-                    val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                    val blankPng = StudioTransformerRunner.ensureSolidCanvasPng(context, ir.backgroundColorArgb)
                     val tailItem = MediaItem.Builder()
                         .setUri(Uri.fromFile(blankPng))
                         .setImageDurationMs(trailingMs)
@@ -722,7 +664,7 @@ internal object StudioMedia3Pipeline {
                     appendDecoupledClipAudioSequences(context, baseDir, sortedClipPairs, sequences)
                 }
             } else {
-                val blankPng = ensureSolidCanvasPng(context, ir.backgroundColorArgb)
+                val blankPng = StudioTransformerRunner.ensureSolidCanvasPng(context, ir.backgroundColorArgb)
                 val baseMediaItem = MediaItem.Builder()
                     .setUri(Uri.fromFile(blankPng))
                     .setImageDurationMs(segmentDurationMs.coerceAtLeast(100L))
@@ -975,11 +917,16 @@ internal object StudioMedia3Pipeline {
         return compBuilder.build()
     }
 
-    internal data class LoopSliceSpec(
-        val localOffsetMs: Long,
-        val sliceDurationMs: Long,
-        val clipEndMs: Long?,
-    )
+
+    // ---- Facade delegates to StudioAudioTrackSequencer & StudioTransformerRunner ----
+
+    internal fun appendDecoupledClipAudioSequences(
+        context: Context,
+        baseDir: File?,
+        clipPairs: List<Pair<StudioTimelineIr.VideoClipIr, StudioSmartPlanner.StreamProbe?>>,
+        sequences: MutableList<EditedMediaItemSequence>,
+    ) =
+        StudioAudioTrackSequencer.appendDecoupledClipAudioSequences(context = context, baseDir = baseDir, clipPairs = clipPairs, sequences = sequences)
 
     internal fun computeLoopSliceSpecs(
         totalDurationMs: Long,
@@ -987,27 +934,8 @@ internal object StudioMedia3Pipeline {
         inMs: Long,
         explicitOutMs: Long?,
         maxLoops: Int = 64,
-    ): List<LoopSliceSpec> {
-        if (totalDurationMs <= 0L || singleLoopDurationMs < 200L) return emptyList()
-        val loopCount = ((totalDurationMs + singleLoopDurationMs - 1L) / singleLoopDurationMs).toInt()
-        if (loopCount !in 1..maxLoops) return emptyList()
-        val safeIn = inMs.coerceAtLeast(0L)
-        val hasExplicitOut = explicitOutMs != null && explicitOutMs > safeIn
-        val out = ArrayList<LoopSliceSpec>(loopCount)
-        var offset = 0L
-        for (k in 0 until loopCount) {
-            val remaining = (totalDurationMs - offset).coerceAtLeast(1L)
-            val sliceDur = min(singleLoopDurationMs, remaining)
-            val clipEndMs: Long? = when {
-                sliceDur < singleLoopDurationMs -> safeIn + sliceDur
-                hasExplicitOut -> explicitOutMs
-                else -> null
-            }
-            out.add(LoopSliceSpec(localOffsetMs = offset, sliceDurationMs = sliceDur, clipEndMs = clipEndMs))
-            offset += sliceDur
-        }
-        return out
-    }
+    ) : List<LoopSliceSpec> =
+        StudioAudioTrackSequencer.computeLoopSliceSpecs(totalDurationMs = totalDurationMs, singleLoopDurationMs = singleLoopDurationMs, inMs = inMs, explicitOutMs = explicitOutMs, maxLoops = maxLoops)
 
     internal fun mapClipIntervalsToTimelineWindows(
         intervals: List<AudioDspMath.TimeIntervalMs>,
@@ -1015,131 +943,8 @@ internal object StudioMedia3Pipeline {
         maxTimelineDurMs: Long? = null,
         baseSpeed: Float = 1f,
         speedSegments: List<StudioMedia3Effects.SpeedSegmentSpec> = emptyList(),
-    ): List<LongRange> {
-        if (intervals.isEmpty()) return emptyList()
-        val clipStart = timelineStartMs.coerceAtLeast(0L)
-        val clipEndLimit = maxTimelineDurMs?.takeIf { it > 0L }?.let { clipStart + it } ?: Long.MAX_VALUE
-        val hasSpeedMap = abs(baseSpeed - 1f) > 0.01f || speedSegments.isNotEmpty()
-        val out = ArrayList<LongRange>(intervals.size)
-        for (iv in intervals) {
-            val rawStart = iv.startMs.coerceAtLeast(0L)
-            val rawEnd = iv.endMs
-            if (rawEnd <= rawStart) continue
-            val outStartOffset = if (hasSpeedMap) {
-                StudioMedia3Effects.computeSpeedMappedDurationMs(rawStart, baseSpeed, speedSegments)
-            } else {
-                rawStart
-            }
-            val outEndOffset = if (hasSpeedMap) {
-                StudioMedia3Effects.computeSpeedMappedDurationMs(rawEnd, baseSpeed, speedSegments)
-            } else {
-                rawEnd
-            }
-            val s = (clipStart + outStartOffset).coerceAtMost(clipEndLimit)
-            val e = (clipStart + outEndOffset).coerceAtMost(clipEndLimit)
-            if (e > s) out.add(LongRange(s, e))
-        }
-        return out
-    }
-
-    /**
-     * Resolves timeline-global speech/foreground windows for `autoDuck = true` tracks that did not
-     * pass explicit `duckWindows`, reusing [MediaAnalyzerEngine.analyzeAudio] (official Media3
-     * `ExperimentalAnalyzerModeFactory` with fingerprint LRU caching).
-     */
-    private fun resolveAutoDuckWindows(
-        context: Context,
-        ir: StudioTimelineIr.TimelineIr,
-        baseDir: File?,
-        clipProbes: List<StudioSmartPlanner.StreamProbe>,
-    ): List<LongRange> {
-        val speechWindows = ArrayList<LongRange>()
-        val fallbackActiveWindows = ArrayList<LongRange>()
-
-        for (other in ir.audioTracks) {
-            if (other.autoDuck || other.volume <= 0.01f) continue
-            val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, other.src) }.getOrNull() ?: continue
-            val sourceStr = if (uri.scheme == "file") uri.path ?: uri.toString() else uri.toString()
-            val startArg = if (other.inMs > 0L) other.inMs else -1L
-            val endArg = if (other.outMs != null && other.outMs > other.inMs) other.outMs else -1L
-            val report = runCatching {
-                MediaAnalyzerEngine.analyzeAudio(
-                    context = context,
-                    source = sourceStr,
-                    startMs = startArg,
-                    endMs = endArg,
-                    computeBeats = false,
-                )
-            }.getOrNull() ?: continue
-            val remainingCompMs = (ir.durationMs - other.timelineStartMs).coerceAtLeast(100L)
-            val maxDur = other.durationMs?.let { min(it, remainingCompMs) } ?: remainingCompMs
-            val chosen = if (report.speechRanges.isNotEmpty()) report.speechRanges else report.activeRanges
-            if (chosen.isNotEmpty()) {
-                speechWindows.addAll(
-                    mapClipIntervalsToTimelineWindows(chosen, other.timelineStartMs, maxDur),
-                )
-            }
-        }
-
-        var videoCursorMs = 0L
-        val sortedClips = ir.videoClips
-            .mapIndexed { idx, clip -> clip to clipProbes.getOrNull(idx) }
-            .sortedBy { it.first.timelineStartMs }
-        for ((clip, probe) in sortedClips) {
-            val clipDur = effectiveClipDurationMs(clip, probe)
-            val clipStartMs = if (clip.hasExplicitTimelineStart) clip.timelineStartMs else videoCursorMs
-            videoCursorMs = max(videoCursorMs, clipStartMs + clipDur)
-            if (clip.isImage || !clip.hasAudio || clip.volume <= 0.01f) continue
-            if (probe != null && probe.valid && !probe.hasAudio) continue
-            val uri = runCatching { StudioSmartPlanner.resolveMediaUri(context, baseDir, clip.src) }.getOrNull() ?: continue
-            val sourceStr = if (uri.scheme == "file") uri.path ?: uri.toString() else uri.toString()
-            val hasExplicitTrim = clip.inMs > 0L || clip.outMs != null || clip.hasExplicitDuration
-            val effOutMs = if (hasExplicitTrim) {
-                clip.outMs ?: clip.durationMs?.let {
-                    clip.inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(it, clip.speed, clip.speedSegments).coerceAtLeast(1L)
-                }
-            } else {
-                null
-            }
-            val startArg = if (clip.inMs > 0L) clip.inMs else -1L
-            val endArg = if (effOutMs != null && effOutMs > clip.inMs) effOutMs else -1L
-            val report = runCatching {
-                MediaAnalyzerEngine.analyzeAudio(
-                    context = context,
-                    source = sourceStr,
-                    startMs = startArg,
-                    endMs = endArg,
-                    computeBeats = false,
-                )
-            }.getOrNull() ?: continue
-            if (report.speechRanges.isNotEmpty()) {
-                speechWindows.addAll(
-                    mapClipIntervalsToTimelineWindows(
-                        intervals = report.speechRanges,
-                        timelineStartMs = clipStartMs,
-                        maxTimelineDurMs = clipDur,
-                        baseSpeed = clip.speed,
-                        speedSegments = clip.speedSegments,
-                    ),
-                )
-            } else if (report.activeRanges.isNotEmpty()) {
-                val mapped = mapClipIntervalsToTimelineWindows(
-                    intervals = report.activeRanges,
-                    timelineStartMs = clipStartMs,
-                    maxTimelineDurMs = clipDur,
-                    baseSpeed = clip.speed,
-                    speedSegments = clip.speedSegments,
-                )
-                if (!report.isLikelyMusic) {
-                    speechWindows.addAll(mapped)
-                } else {
-                    fallbackActiveWindows.addAll(mapped)
-                }
-            }
-        }
-
-        return if (speechWindows.isNotEmpty()) speechWindows else fallbackActiveWindows
-    }
+    ) : List<LongRange> =
+        StudioAudioTrackSequencer.mapClipIntervalsToTimelineWindows(intervals = intervals, timelineStartMs = timelineStartMs, maxTimelineDurMs = maxTimelineDurMs, baseSpeed = baseSpeed, speedSegments = speedSegments)
 
     internal fun appendAudioTrackSequences(
         context: Context,
@@ -1147,190 +952,17 @@ internal object StudioMedia3Pipeline {
         baseDir: File?,
         sequences: MutableList<EditedMediaItemSequence>,
         clipProbes: List<StudioSmartPlanner.StreamProbe> = emptyList(),
-    ) {
-        if (ir.audioTracks.isEmpty()) return
-        val hasPrimaryDurationReference = ir.videoClips.isNotEmpty() || ir.hasHtmlGraphics
-        val needsAutoDuckAnalysis = ir.audioTracks.any { it.autoDuck && it.duckWindowsMs.isEmpty() }
-        val autoDuckWindows: List<LongRange> = if (needsAutoDuckAnalysis) {
-            resolveAutoDuckWindows(context, ir, baseDir, clipProbes)
-        } else {
-            emptyList()
-        }
+    ) =
+        StudioAudioTrackSequencer.appendAudioTrackSequences(context = context, ir = ir, baseDir = baseDir, sequences = sequences, clipProbes = clipProbes)
 
-        for (track in ir.audioTracks) {
-            val uri = StudioSmartPlanner.resolveMediaUri(context, baseDir, track.src)
-            val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
-            if (track.timelineStartMs > 0L) {
-                seqBuilder.addGap(track.timelineStartMs * 1000L)
-            }
-            val remainingCompMs = (ir.durationMs - track.timelineStartMs).coerceAtLeast(100L)
-            val maxAllowedDurMs = if (hasPrimaryDurationReference) {
-                min(track.durationMs ?: remainingCompMs, remainingCompMs)
-            } else {
-                track.durationMs ?: remainingCompMs
-            }
-            val effectiveDuckWindows = when {
-                !track.autoDuck -> emptyList()
-                track.duckWindowsMs.isNotEmpty() -> track.duckWindowsMs
-                else -> autoDuckWindows
-            }
-            val duckGain = Math.pow(10.0, track.duckDb.coerceIn(-36.0, 0.0) / 20.0).toFloat()
-
-            fun buildTrackProcessors(
-                itemLocalOffsetMs: Long,
-                itemTimelineStartMs: Long,
-                totalTrackDurMs: Long,
-            ): List<AudioProcessor> {
-                val trackProcs = ArrayList<AudioProcessor>()
-                StudioMedia3Effects.buildVolumeAutomationGainProcessor(
-                    points = track.volumeAutomation,
-                    itemOffsetMs = itemLocalOffsetMs,
-                )?.let { trackProcs.add(it) }
-                if (effectiveDuckWindows.isNotEmpty()) {
-                    StudioMedia3Effects.buildDuckingGainProcessor(
-                        duckWindowsMs = effectiveDuckWindows,
-                        duckGainLinear = duckGain,
-                        itemTimelineStartMs = itemTimelineStartMs,
-                    )?.let { trackProcs.add(it) }
-                }
-                val gainProc = StudioGpuEffects.StudioAudioGainFadeProcessor(
-                    volume = track.volume,
-                    fadeInMs = track.fadeInMs,
-                    fadeOutMs = track.fadeOutMs,
-                    durationMs = totalTrackDurMs,
-                    timelineStartMs = track.timelineStartMs,
-                    localStartOffsetMs = itemLocalOffsetMs,
-                )
-                if (!gainProc.isNoOp()) trackProcs.add(gainProc)
-                if (track.audioEffects.isNotEmpty()) {
-                    trackProcs.addAll(StudioMedia3Effects.buildAudioProcessors(track.audioEffects))
-                }
-                return trackProcs
-            }
-
-            // Unroll looped tracks into explicit sequence items so official Media3 GainProcessor
-            // (volume automation + duckWindows) and edge fades stay sample-accurate across every
-            // loop boundary (Media3 setIsLooping resets StreamMetadata.positionOffsetUs to 0).
-            val unrolledSlices = if (track.loop && hasPrimaryDurationReference) {
-                val singleLoopMs = if (track.outMs != null && track.outMs > track.inMs) {
-                    track.outMs - track.inMs
-                } else {
-                    val probedDur = runCatching { StudioSmartPlanner.probeUri(context, uri).durationMs }.getOrDefault(0L)
-                    (probedDur - track.inMs).coerceAtLeast(0L)
-                }
-                computeLoopSliceSpecs(
-                    totalDurationMs = maxAllowedDurMs,
-                    singleLoopDurationMs = singleLoopMs,
-                    inMs = track.inMs,
-                    explicitOutMs = track.outMs,
-                )
-            } else {
-                emptyList()
-            }
-
-            if (unrolledSlices.isNotEmpty()) {
-                for (slice in unrolledSlices) {
-                    val mediaBuilder = MediaItem.Builder().setUri(uri)
-                    if (track.inMs > 0L || slice.clipEndMs != null) {
-                        val clipCfg = MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(track.inMs.coerceAtLeast(0L))
-                        if (slice.clipEndMs != null && slice.clipEndMs > track.inMs) {
-                            clipCfg.setEndPositionMs(slice.clipEndMs)
-                        }
-                        mediaBuilder.setClippingConfiguration(clipCfg.build())
-                    }
-                    val trackProcs = buildTrackProcessors(
-                        itemLocalOffsetMs = slice.localOffsetMs,
-                        itemTimelineStartMs = track.timelineStartMs + slice.localOffsetMs,
-                        totalTrackDurMs = maxAllowedDurMs,
-                    )
-                    val editedAudio = EditedMediaItem.Builder(mediaBuilder.build())
-                        .setRemoveVideo(true)
-                        .apply {
-                            if (trackProcs.isNotEmpty()) {
-                                setEffects(Effects(trackProcs, emptyList()))
-                            }
-                        }
-                        .build()
-                    seqBuilder.addItem(editedAudio)
-                }
-                sequences.add(seqBuilder.build())
-                continue
-            }
-
-            val canLoop = track.loop && hasPrimaryDurationReference && track.timelineStartMs == 0L
-            val effectiveOutMs: Long? = when {
-                track.outMs != null && track.outMs > track.inMs -> {
-                    val requestedLen = track.outMs - track.inMs
-                    if (hasPrimaryDurationReference && requestedLen > remainingCompMs) {
-                        track.inMs + remainingCompMs
-                    } else {
-                        track.outMs
-                    }
-                }
-                !canLoop && (hasPrimaryDurationReference || track.durationMs != null) ->
-                    track.inMs + maxAllowedDurMs
-                else -> null
-            }
-            val mediaBuilder = MediaItem.Builder().setUri(uri)
-            if (track.inMs > 0L || effectiveOutMs != null) {
-                val clipCfg = MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(track.inMs.coerceAtLeast(0L))
-                if (effectiveOutMs != null && effectiveOutMs > track.inMs) {
-                    clipCfg.setEndPositionMs(effectiveOutMs)
-                }
-                mediaBuilder.setClippingConfiguration(clipCfg.build())
-            }
-            val trackDur = effectiveOutMs?.let { (it - track.inMs).coerceAtLeast(100L) }
-                ?: maxAllowedDurMs
-            val trackProcs = buildTrackProcessors(
-                itemLocalOffsetMs = 0L,
-                itemTimelineStartMs = track.timelineStartMs,
-                totalTrackDurMs = trackDur,
-            )
-            val editedAudio = EditedMediaItem.Builder(mediaBuilder.build())
-                .setRemoveVideo(true)
-                .apply {
-                    if (trackProcs.isNotEmpty()) {
-                        setEffects(Effects(trackProcs, emptyList()))
-                    }
-                }
-                .build()
-            seqBuilder.addItem(editedAudio)
-            if (canLoop) seqBuilder.setIsLooping(true)
-            sequences.add(seqBuilder.build())
-        }
-    }
-
-    private fun isCbrBitrateModeSupported(videoMime: String): Boolean = runCatching {
-        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        list.codecInfos.any { info ->
-            info.isEncoder && info.supportedTypes.any { t ->
-                t.equals(videoMime, ignoreCase = true) &&
-                    info.getCapabilitiesForType(t).encoderCapabilities
-                        ?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true
-            }
-        }
-    }.getOrDefault(false)
-
-    /**
-     * Checks whether Media3 `Transformer.resume(composition, outputPath, oldFilePath)` is valid
-     * (MP4 output, single sequence, no speed-changing effects, existing non-empty prior file).
-     */
     internal fun canResumeTransformerExport(
         ir: StudioTimelineIr.TimelineIr,
         composition: Composition,
         container: PiMuxerFactory.OutputContainer,
         outFile: File,
         resumeFromFile: File?,
-    ): Boolean {
-        if (resumeFromFile == null || !resumeFromFile.isFile || resumeFromFile.length() <= 0L) return false
-        if (resumeFromFile.canonicalPath == outFile.canonicalPath) return false
-        if (container != PiMuxerFactory.OutputContainer.MP4) return false
-        if (composition.sequences.size != 1) return false
-        if (ir.videoClips.any { abs(it.speed - 1f) > 0.001f || it.speedSegments.isNotEmpty() }) return false
-        return true
-    }
+    ) : Boolean =
+        StudioTransformerRunner.canResumeTransformerExport(ir = ir, composition = composition, container = container, outFile = outFile, resumeFromFile = resumeFromFile)
 
     internal fun runTransformerSync(
         context: Context,
@@ -1344,460 +976,38 @@ internal object StudioMedia3Pipeline {
         progressMax: Int,
         bitrateOverrideBps: Int? = null,
         resumeFromFile: File? = null,
-    ) {
-        val txThread = HandlerThread("PiStudioTransformer", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
-        val txHandler = Handler(txThread.looper)
-        var glExecutor: ExecutorService? = null
-        val doneLatch = CountDownLatch(1)
-        val errorRef = AtomicReference<Throwable?>(null)
-        val transformerRef = AtomicReference<Transformer?>(null)
-        val pollerRef = AtomicReference<Runnable?>(null)
-        val cancelled = AtomicBoolean(job.isCancelled)
-
-        fun releaseResources() {
-            runCatching { txHandler.removeCallbacksAndMessages(null) }
-            runCatching { glExecutor?.shutdownNow() }
-            glExecutor = null
-            runCatching { txThread.quitSafely() }
-        }
-
-        try {
-            job.addCancelHook {
-                cancelled.set(true)
-                if (txThread.isAlive) {
-                    txHandler.post {
-                        pollerRef.getAndSet(null)?.let { txHandler.removeCallbacks(it) }
-                        runCatching { transformerRef.get()?.cancel() }
-                        doneLatch.countDown()
-                    }
-                }
-            }
-
-            if (cancelled.get()) {
-                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
-            }
-
-            val (resolvedVideoMime, resolvedAudioMime) = PiMuxerFactory.resolveEffectiveMimes(
-                container = container,
-                requestedVideoMime = ir.videoMime,
-                requestedAudioMime = ir.audioMime,
-            )
-            val isPassthrough = plan.tier == StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH
-
-            if (!isPassthrough && !container.isAudioOnly) {
-                glExecutor = Executors.newSingleThreadExecutor { r ->
-                    Thread({
-                        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
-                        r.run()
-                    }, "PiStudioGl").apply { isDaemon = true }
-                }
-            }
-
-            txHandler.post {
-                try {
-                    if (cancelled.get()) {
-                        doneLatch.countDown()
-                        return@post
-                    }
-                    val decoderFactory = DefaultDecoderFactory.Builder(context)
-                        .setEnableDecoderFallback(true)
-                        .setShouldConfigureOperatingRate(true)
-                        .build()
-                    val assetLoaderFactory = DefaultAssetLoaderFactory(
-                        context,
-                        decoderFactory,
-                        Clock.DEFAULT,
-                        /* logSessionId= */ null,
-                    )
-                    val builder = Transformer.Builder(context)
-                        .setLooper(txThread.looper)
-                        .setUsePlatformDiagnostics(false)
-                        .setAssetLoaderFactory(assetLoaderFactory)
-                        .setMaxDelayBetweenMuxerSamplesMs(60_000L)
-                        .setMuxerFactory(PiMuxerFactory.createTransformerMuxerFactory(container, isPassthrough = isPassthrough))
-                        .setAudioMixerFactory(
-                            DefaultAudioMixer.Factory(
-                                /* outputSilenceWithNoSources= */ false,
-                                /* clipFloatOutput= */ false,
-                                /* useConstantPowerMixingMatrices= */ true,
-                            ),
-                        )
-                        .addListener(
-                            object : Transformer.Listener {
-                                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                                    doneLatch.countDown()
-                                }
-
-                                override fun onError(
-                                    composition: Composition,
-                                    exportResult: ExportResult,
-                                    exportException: ExportException,
-                                ) {
-                                    errorRef.set(exportException)
-                                    doneLatch.countDown()
-                                }
-                            },
-                        )
-
-                    glExecutor?.let { executor ->
-                        builder.setVideoFrameProcessorFactory(
-                            DefaultVideoFrameProcessor.Factory.Builder()
-                                .setExecutorService(executor)
-                                .build(),
-                        )
-                    }
-
-                    val forceAudioReencode = ir.targetSizeMb != null
-                    if (!container.isAudioOnly && resolvedVideoMime != null && !isPassthrough) {
-                        builder.setVideoMimeType(resolvedVideoMime)
-                    }
-                    if (resolvedAudioMime != null && (!plan.passthrough.canTransmuxAudio || forceAudioReencode)) {
-                        builder.setAudioMimeType(resolvedAudioMime)
-                    }
-
-                    val hasAudio = hasOutputAudio(ir, plan)
-                    val needAudioEncoderSettings = !plan.passthrough.canTransmuxAudio || forceAudioReencode
-                    if (!isPassthrough || needAudioEncoderSettings) {
-                        val useCodecDbLiteBitrate = !isPassthrough &&
-                            !container.isAudioOnly &&
-                            bitrateOverrideBps == null &&
-                            ir.bitrate <= 0 &&
-                            ir.targetSizeMb == null &&
-                            ir.quality.equals("balanced", ignoreCase = true)
-                        val encBuilder = DefaultEncoderFactory.Builder(context)
-                            .setEnableFallback(true)
-                            .setEnableFormatFallback(true)
-                            .setEnableCodecDbLite(true)
-                            .setEnableCodecDbLiteBitrate(useCodecDbLiteBitrate)
-                        val aBps = StudioSmartPlanner.resolveEffectiveAudioBitrate(
-                            explicitAudioBitrate = ir.audioBitrate,
-                            targetSizeMb = ir.targetSizeMb,
-                            durationMs = ir.durationMs,
-                            hasAudio = hasAudio,
-                        )
-                        if (!isPassthrough && !container.isAudioOnly) {
-                            val iFrameSec = ir.iFrameIntervalSec ?: if (ir.targetSizeMb != null) 4.0f else 2.0f
-                            val vSettingsBuilder = VideoEncoderSettings.Builder()
-                                .setiFrameIntervalSeconds(iFrameSec)
-                            if (!useCodecDbLiteBitrate) {
-                                val targetBps = bitrateOverrideBps ?: StudioSmartPlanner.resolveTargetBitrate(
-                                    width = ir.width,
-                                    height = ir.height,
-                                    fps = ir.fps,
-                                    quality = ir.quality,
-                                    explicitBitrate = ir.bitrate,
-                                    targetSizeMb = ir.targetSizeMb,
-                                    durationMs = ir.durationMs,
-                                    audioBitrate = aBps,
-                                    hasAudio = hasAudio,
-                                )
-                                vSettingsBuilder.setBitrate(targetBps)
-                            }
-                            ir.maxBFrames?.let { vSettingsBuilder.setMaxBFrames(it) }
-                            if (ir.targetSizeMb != null && isCbrBitrateModeSupported(resolvedVideoMime ?: "video/avc")) {
-                                vSettingsBuilder.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-                            }
-                            encBuilder.setRequestedVideoEncoderSettings(vSettingsBuilder.build())
-                        }
-                        if (aBps > 0) {
-                            encBuilder.setRequestedAudioEncoderSettings(
-                                AudioEncoderSettings.Builder().setBitrate(aBps).build(),
-                            )
-                        }
-                        builder.setEncoderFactory(encBuilder.build())
-                        if (!isPassthrough && !container.isAudioOnly) {
-                            builder.setEnsureFileStartsOnVideoFrameEnabled(true)
-                            if (ir.portraitEncoding) {
-                                builder.setPortraitEncodingEnabled(true)
-                            }
-                        }
-                    }
-                    if (isPassthrough && plan.passthrough.canSmartTrim && container == PiMuxerFactory.OutputContainer.MP4) {
-                        builder.experimentalSetTrimOptimizationEnabled(true)
-                        builder.experimentalSetMp4EditListTrimEnabled(true)
-                    }
-
-                    val transformer = builder.build()
-                    transformerRef.set(transformer)
-                    if (cancelled.get()) {
-                        doneLatch.countDown()
-                        return@post
-                    }
-                    if (outFile.exists()) outFile.delete()
-                    if (canResumeTransformerExport(ir, composition, container, outFile, resumeFromFile) && resumeFromFile != null) {
-                        transformer.resume(composition, outFile.absolutePath, resumeFromFile.absolutePath)
-                    } else {
-                        transformer.start(composition, outFile.absolutePath)
-                    }
-
-                    val holder = ProgressHolder()
-                    val pureHtmlWithAudio = ir.videoClips.isEmpty() && !container.isAudioOnly && hasAudio
-                    val seqCount = composition.sequences.size.coerceAtLeast(1)
-                    val poller = object : Runnable {
-                        override fun run() {
-                            if (doneLatch.count == 0L || cancelled.get()) return
-                            val state = runCatching { transformer.getProgress(holder) }.getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
-                            if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                                // Media3 averages progress across sequences. For pure-HTML renders the
-                                // video sequence is a single blank PNG image whose ImageAssetLoader
-                                // reports ~100 immediately, while the remaining (seqCount - 1) audio
-                                // sequences run 0..100, so raw progress starts at 100/seqCount.
-                                // Re-map [basePct..100] linearly back to [0..100].
-                                val rawPct = if (pureHtmlWithAudio && seqCount >= 2) {
-                                    val basePct = 100.0 / seqCount.toDouble()
-                                    (((holder.progress.toDouble() - basePct) * 100.0) / (100.0 - basePct))
-                                        .roundToInt()
-                                        .coerceIn(0, 100)
-                                } else {
-                                    holder.progress
-                                }
-                                val mapped = progressMin + ((progressMax - progressMin) * rawPct / 100)
-                                job.updateProgress(mapped.coerceIn(progressMin, progressMax), plan.tier.id)
-                            }
-                            txHandler.postDelayed(this, 350L)
-                        }
-                    }
-                    pollerRef.set(poller)
-                    txHandler.postDelayed(poller, 350L)
-                } catch (t: Throwable) {
-                    errorRef.set(t)
-                    doneLatch.countDown()
-                }
-            }
-
-            val completed = try {
-                doneLatch.await(15, TimeUnit.MINUTES)
-            } catch (ie: InterruptedException) {
-                cancelled.set(true)
-                if (txThread.isAlive) txHandler.post { runCatching { transformerRef.get()?.cancel() } }
-                runCatching { if (outFile.exists()) outFile.delete() }
-                Thread.currentThread().interrupt()
-                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染线程被中断，任务已中止。", stage = "render"))
-            } finally {
-                pollerRef.getAndSet(null)?.let { txHandler.removeCallbacks(it) }
-            }
-
-            if (!completed) {
-                cancelled.set(true)
-                if (txThread.isAlive) txHandler.post { runCatching { transformerRef.get()?.cancel() } }
-                runCatching { if (outFile.exists()) outFile.delete() }
-                throw DeviceActionException(DeviceDenial(DeviceDenial.ERROR, "视频渲染超时。", stage = "render"))
-            }
-            if (cancelled.get()) {
-                runCatching { if (outFile.exists()) outFile.delete() }
-                throw DeviceActionException(DeviceDenial(DeviceDenial.BAD_REQUEST, "渲染任务已取消。", stage = "render"))
-            }
-            errorRef.get()?.let { err ->
-                runCatching { if (outFile.exists()) outFile.delete() }
-                throw DeviceActionException(
-                    DeviceDenial(DeviceDenial.ERROR, formatRenderError(err, plan.clipProbes), stage = "render"),
-                )
-            }
-        } finally {
-            releaseResources()
-        }
-    }
+    ) =
+        StudioTransformerRunner.runTransformerSync(context = context, composition = composition, ir = ir, plan = plan, container = container, outFile = outFile, job = job, progressMin = progressMin, progressMax = progressMax, bitrateOverrideBps = bitrateOverrideBps, resumeFromFile = resumeFromFile)
 
     internal fun formatRenderError(
         err: Throwable,
         probes: List<StudioSmartPlanner.StreamProbe> = emptyList(),
-    ): String {
-        val code = (err as? ExportException)?.errorCode
-        val codeName = (err as? ExportException)?.errorCodeName
-        val rawTop = err.message?.trim().orEmpty()
-        // Collect concise root causes without burying them behind giant CodecInfo{...} / MediaFormat{...} dumps
-        val causes = ArrayList<String>()
-        val seen = HashSet<Throwable>()
-        var cur: Throwable? = err.cause
-        var depth = 0
-        while (cur != null && seen.add(cur) && depth < 4) {
-            val cName = cur.javaClass.simpleName
-            val cMsg = compactCodecDump(cur.message?.trim().orEmpty())
-            if (cMsg.isNotEmpty() && cMsg != rawTop) {
-                causes.add("cause($cName): $cMsg")
-            }
-            cur = cur.cause
-            depth++
-        }
-        val cleanTop = compactCodecDump(rawTop)
-        val joinedRaw = (rawTop + " " + causes.joinToString(" ")).lowercase(Locale.US)
+    ) : String =
+        StudioTransformerRunner.formatRenderError(err = err, probes = probes)
 
-        // Surface actionable diagnosis FIRST for common hardware decoder/encoder/muxer failures
-        val hint = when {
-            code == ExportException.ERROR_CODE_DECODING_FAILED ||
-                code == ExportException.ERROR_CODE_DECODER_INIT_FAILED ||
-                code == ExportException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> {
-                val badProbe = probes.firstOrNull { !it.decoderSupported && !it.decoderIssue.isNullOrBlank() }
-                when {
-                    badProbe != null -> "${badProbe.decoderIssue} 建议：先转为 H.264 4:2:0 (yuv420p) 后重试。"
-                    joinedRaw.contains("444") || joinedRaw.contains("profile=244") || joinedRaw.contains("profile=256") ->
-                        "源视频疑似 H.264 4:4:4 (yuv444p)，Android 硬件与软件解码器仅支持 4:2:0 (yuv420p)。建议：用 -pix_fmt yuv420p 重新转码后重试。"
-                    else ->
-                        "源视频解码失败（常见原因：yuv444p/4:2:2 像素格式、高规格档位或损坏码流不被本机解码器支持）。建议：先转为标准 H.264 yuv420p 后重试。"
-                }
-            }
-            code == ExportException.ERROR_CODE_ENCODER_INIT_FAILED ||
-                code == ExportException.ERROR_CODE_ENCODING_FAILED ||
-                code == ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED ->
-                "视频硬件编码器初始化或编码失败（可能超出分辨率/帧率/码率上限或编码器被占用）。建议：尝试降低分辨率或改用 H.264（--codec h264）后重试。"
-            code == ExportException.ERROR_CODE_MUXING_FAILED ||
-                code == ExportException.ERROR_CODE_MUXING_TIMEOUT ->
-                "封装器写入失败或超时（可能是音视频轨道编码不兼容目标容器或存储空间不足）。"
-            else -> null
-        }
-
-        val sb = StringBuilder("渲染失败")
-        if (codeName != null && code != null) {
-            sb.append(" [").append(codeName).append(" (").append(code).append(")]")
-        }
-        if (hint != null) {
-            sb.append("：").append(hint)
-            if (cleanTop.isNotEmpty() || causes.isNotEmpty()) {
-                sb.append(" [详情: ")
-                if (cleanTop.isNotEmpty()) sb.append(cleanTop)
-                if (causes.isNotEmpty()) {
-                    if (cleanTop.isNotEmpty()) sb.append(" | ")
-                    sb.append(causes.first())
-                }
-                sb.append("]")
-            }
-        } else {
-            if (cleanTop.isNotEmpty()) {
-                sb.append("：").append(cleanTop)
-            }
-            if (causes.isNotEmpty()) {
-                sb.append(" | ").append(causes.first())
-            }
-        }
-        return sb.toString()
-    }
-
-    private fun compactCodecDump(msg: String): String {
-        if (msg.isEmpty()) return ""
-        val collapsed = msg
-            .replace(Regex("CodecInfo\\{[^}]{40,}\\}"), "CodecInfo{...}")
-            .replace(Regex("MediaFormat\\{[^}]{60,}\\}"), "MediaFormat{...}")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        return if (collapsed.length > 220) collapsed.take(217) + "..." else collapsed
-    }
-
-    private fun ensureSolidCanvasPng(context: Context, colorArgb: Int): File {
-        val hex = String.format(Locale.US, "%08x", colorArgb)
-        val cacheDir = File(context.cacheDir, "studio_canvas").apply { mkdirs() }
-        val file = File(cacheDir, "canvas_$hex.png")
-        if (file.isFile && file.length() > 32L) return file
-        val tmp = File(cacheDir, "canvas_${hex}_${System.nanoTime()}.tmp")
-        val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
-        bmp.eraseColor(colorArgb)
-        try {
-            FileOutputStream(tmp).use { fos ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
-            }
-            if (!tmp.renameTo(file) && !file.isFile) {
-                tmp.copyTo(file, overwrite = true)
-            }
-        } finally {
-            bmp.recycle()
-            if (tmp.exists()) runCatching { tmp.delete() }
-        }
-        return file
-    }
-
-    internal fun parseVerifyFrameTimes(spec: JSONObject, durationMs: Long): List<Long> {
-        val maxSafeMs = if (durationMs > 120L) durationMs - 80L else max(0L, durationMs)
-        val explicitArr = spec.optJSONArray("verifyTimesMs")
-        if (explicitArr != null && explicitArr.length() > 0) {
-            val out = ArrayList<Long>()
-            for (i in 0 until min(explicitArr.length(), 6)) {
-                val v = explicitArr.optDouble(i, -1.0)
-                if (v >= 0.0) out.add(v.toLong().coerceIn(0L, maxSafeMs))
-            }
-            return out.distinct().sorted()
-        }
-        val raw = spec.opt("verifyFrames") ?: return emptyList()
-        return when (raw) {
-            is Number -> {
-                val count = raw.toInt().coerceIn(0, 6)
-                if (count == 0 || durationMs <= 0L) emptyList()
-                else if (count == 1) listOf((durationMs / 2L).coerceIn(0L, maxSafeMs))
-                else (0 until count).map { i ->
-                    ((durationMs.toDouble() * (i + 0.5)) / count.toDouble()).toLong().coerceIn(40L, max(40L, maxSafeMs))
-                }.distinct()
-            }
-            is JSONArray -> {
-                val out = ArrayList<Long>()
-                for (i in 0 until min(raw.length(), 6)) {
-                    val v = raw.optDouble(i, -1.0)
-                    if (v >= 0.0) out.add(v.toLong().coerceIn(0L, maxSafeMs))
-                }
-                out.distinct().sorted()
-            }
-            is Boolean -> {
-                if (!raw || durationMs <= 0L) emptyList()
-                else listOf(
-                    (durationMs * 0.15).toLong().coerceIn(40L, max(40L, maxSafeMs)),
-                    (durationMs * 0.50).toLong().coerceIn(40L, max(40L, maxSafeMs)),
-                    (durationMs * 0.85).toLong().coerceIn(40L, max(40L, maxSafeMs)),
-                ).distinct()
-            }
-            else -> emptyList()
-        }
-    }
+    internal fun parseVerifyFrameTimes(spec: JSONObject, durationMs: Long) : List<Long> =
+        StudioTransformerRunner.parseVerifyFrameTimes(spec = spec, durationMs = durationMs)
 
     internal fun hasOutputAudio(
         ir: StudioTimelineIr.TimelineIr,
         plan: StudioSmartPlanner.ExecutionPlan,
-    ): Boolean {
-        if (ir.audioTracks.isNotEmpty()) return true
-        return ir.videoClips.withIndex().any { (idx, clip) ->
-            if (!clip.hasAudio || clip.isImage) return@any false
-            val probe = plan.clipProbes.getOrNull(idx)
-            probe == null || !probe.valid || probe.hasAudio
-        }
-    }
+    ) : Boolean =
+        StudioTransformerRunner.hasOutputAudio(ir = ir, plan = plan)
 
-    /**
-     * Collects deduplicated human-readable warnings and structured lint warning issues from IR,
-     * planner notes, and runtime warnings so `render`, `preview`, and `still` never silently drop
-     * deprecated fields.
-     */
     internal fun collectResultWarnings(
         ir: StudioTimelineIr.TimelineIr,
         planWarnings: List<String> = emptyList(),
         runtimeWarnings: List<String> = emptyList(),
-    ): Pair<List<String>, JSONArray> {
-        val out = LinkedHashSet<String>()
-        val issuesArr = JSONArray()
-        for (iss in ir.issues) {
-            if (iss.severity != "warning") continue
-            val suffix = if (iss.fix.isNotBlank()) "（${iss.fix}）" else ""
-            out.add("[${iss.rule}] ${iss.message}$suffix")
-            issuesArr.put(iss.toJson())
-        }
-        for (w in planWarnings) {
-            if (w.isNotBlank()) out.add(w)
-        }
-        for (w in runtimeWarnings) {
-            if (w.isNotBlank()) out.add(w)
-        }
-        return out.toList() to issuesArr
-    }
+    ) : Pair<List<String>, JSONArray> =
+        StudioTransformerRunner.collectResultWarnings(ir = ir, planWarnings = planWarnings, runtimeWarnings = runtimeWarnings)
 
     internal fun attachWarnings(
         target: JSONObject,
         ir: StudioTimelineIr.TimelineIr,
         plan: StudioSmartPlanner.ExecutionPlan,
         runtimeWarnings: List<String>,
-    ) {
-        val (warnings, issuesArr) = collectResultWarnings(ir, plan.warnings, runtimeWarnings)
-        if (warnings.isNotEmpty()) {
-            target.put("warnings", JSONArray(warnings))
-        }
-        if (issuesArr.length() > 0) {
-            target.put("issues", issuesArr)
-        }
-    }
+    ) =
+        StudioTransformerRunner.attachWarnings(target = target, ir = ir, plan = plan, runtimeWarnings = runtimeWarnings)
 
     internal fun buildResultJson(
         context: Context,
@@ -1806,42 +1016,9 @@ internal object StudioMedia3Pipeline {
         plan: StudioSmartPlanner.ExecutionPlan,
         elapsedMs: Long,
         cacheHit: Boolean,
-        verifyFrames: List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame>,
+        verifyFrames: List<InPipelineFrameTapEffect.CapturedFrame>,
         parallelUsed: Int,
         runtimeWarnings: List<String> = emptyList(),
-    ): JSONObject {
-        val verifyArr = JSONArray()
-        for (vf in verifyFrames) {
-            verifyArr.put(
-                JSONObject()
-                    .put("requestedMs", vf.requestedMs)
-                    .put("actualMs", vf.actualMs)
-                    .put("path", MediaPathResolver.toGuestPath(context, vf.file))
-                    .put("width", vf.width)
-                    .put("height", vf.height),
-            )
-        }
-        val guestOut = MediaPathResolver.toGuestPath(context, outFile)
-        val fileLen = outFile.length()
-        val result = JSONObject()
-            .put("path", guestOut)
-            .put("outputPath", guestOut)
-            .put("hostPath", outFile.absolutePath)
-            .put("bytes", fileLen)
-            .put("sizeBytes", fileLen)
-            .put("width", ir.width)
-            .put("height", ir.height)
-            .put("fps", ir.fps)
-            .put("durationMs", ir.durationMs)
-            .put("container", ir.container)
-            .put("tier", plan.tier.id)
-            .put("passthroughReason", plan.passthrough.reason)
-            .put("parallelWorkersUsed", parallelUsed)
-            .put("cacheHit", cacheHit)
-            .put("elapsedMs", elapsedMs)
-            .put("verifyFrames", verifyArr)
-        attachWarnings(result, ir, plan, runtimeWarnings)
-        return result
-    }
-
+    ) : JSONObject =
+        StudioTransformerRunner.buildResultJson(context = context, outFile = outFile, ir = ir, plan = plan, elapsedMs = elapsedMs, cacheHit = cacheHit, verifyFrames = verifyFrames, parallelUsed = parallelUsed, runtimeWarnings = runtimeWarnings)
 }

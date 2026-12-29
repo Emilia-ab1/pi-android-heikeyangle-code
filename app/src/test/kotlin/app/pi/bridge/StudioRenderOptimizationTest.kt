@@ -603,5 +603,23 @@ class StudioRenderOptimizationTest {
         assertTrue(scaledAtlasHost.contains("""id="pi_stamp_0""""))
         assertTrue(scaledAtlasHost.contains("top:406px;width:16px;height:4px;"))
     }
-}
 
+    @Test
+    fun `buildScaledViewportHostHtml preserves empty dirty-band sentinel and forwards multi-video hooks`() {
+        val host = StudioTileAtlas.buildScaledViewportHostHtml(
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 960,
+            renderH = 540,
+            innerUrl = "https://pi.local/local/__pi_r9/index.html",
+            bgColorArgb = 0,
+            transparentBackground = true,
+        )
+        assertTrue(
+            "Empty overlay sentinel (-1:-1) must not be clamped into 0:0",
+            host.contains("if (isFinite(t) && isFinite(b) && t >= 0 && b >= 0)"),
+        )
+        assertTrue(host.contains("window.__piExtractAllVideoGpuStates = function()"))
+        assertTrue(host.contains("window.__piPresampleAllVideoStates = function(timesCsv)"))
+    }
+}

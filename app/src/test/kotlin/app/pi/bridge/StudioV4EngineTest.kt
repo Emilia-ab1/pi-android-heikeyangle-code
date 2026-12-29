@@ -12,6 +12,7 @@ import app.pi.bridge.media.AudioDspMath
 import app.pi.bridge.media.MediaAnalyzerEngine
 import app.pi.bridge.media.PiMuxerFactory
 import app.pi.bridge.studio.PiStudioEngine
+import app.pi.bridge.studio.StudioAudioGainFadeProcessor
 import app.pi.bridge.studio.StudioGpuEffects
 import app.pi.bridge.studio.StudioMedia3Effects
 import app.pi.bridge.studio.StudioMedia3Pipeline
@@ -766,7 +767,7 @@ class StudioV4EngineTest {
     fun `StudioAudioGainFadeProcessor separates clip-local fade from global timelineStartMs duckWindows`() {
         val sr = 10_000
         // Clip starts at global 5000ms, lasts 2000ms, has 100ms fade-in, and global duck window [6000..6500]
-        val proc = StudioGpuEffects.StudioAudioGainFadeProcessor(
+        val proc = StudioAudioGainFadeProcessor(
             volume = 1.0f,
             fadeInMs = 100L,
             fadeOutMs = 0L,

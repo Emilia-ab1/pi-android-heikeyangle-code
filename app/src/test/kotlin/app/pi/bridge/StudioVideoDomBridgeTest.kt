@@ -468,6 +468,30 @@ class StudioVideoDomBridgeTest {
         val clamped = StudioVideoDomBridge.compileCssFilterChain("blur(999px) brightness(99)")
         assertEquals(256f, clamped.blurPx, 1e-4f)
     }
+
+    @Test
+    fun `computeSeparableGaussianPlan handles NaN and Infinity sigma safely`() {
+        val nanPlan = StudioGpuEffects.computeSeparableGaussianPlan(Float.NaN, 1920, 1080)
+        assertTrue(nanPlan.effSigma.isFinite())
+        assertTrue(nanPlan.w0.isFinite() && nanPlan.w0 > 0f)
+        assertEquals(0, nanPlan.downsampleSteps)
+
+        val infPlan = StudioGpuEffects.computeSeparableGaussianPlan(Float.POSITIVE_INFINITY, 1920, 1080)
+        assertTrue(infPlan.effSigma.isFinite())
+        assertTrue(infPlan.w0.isFinite() && infPlan.w0 > 0f)
+    }
+
+    @Test
+    fun `injectDeterministicClockShim includes W3C at-position and CSS Color 4 gradient mask parsing`() {
+        val shimmed = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><body><video src='a.mp4'></video></body></html>",
+            authoredW = 1920,
+            authoredH = 1080,
+            renderW = 1920,
+            renderH = 1080,
+            transparentBg = true,
+        )
+        assertTrue(shimmed.contains("function parseAtPosition(atStr, boxW, boxH)"))
+        assertTrue(shimmed.contains("function stripColorSpaceClause(s)"))
+    }
 }
-
-

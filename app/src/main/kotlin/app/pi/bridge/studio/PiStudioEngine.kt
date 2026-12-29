@@ -821,7 +821,7 @@ object PiStudioEngine {
         segmentOffsetMs: Long = 0L,
         segmentDurationMs: Long = ir.durationMs,
         runtimeWarnings: MutableList<String> = ArrayList(),
-    ): List<StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame> {
+    ): List<InPipelineFrameTapEffect.CapturedFrame> {
         if (container == PiMuxerFactory.OutputContainer.WAV) {
             val audioSeqs = ArrayList<EditedMediaItemSequence>()
             if (ir.videoClips.isNotEmpty()) {
@@ -856,8 +856,8 @@ object PiStudioEngine {
         } else {
             null
         }
-        val frameTap: StudioGpuEffects.InPipelineFrameTapEffect? = if (tapDir != null && plan.tier != StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH) {
-            StudioGpuEffects.InPipelineFrameTapEffect(verifyTimesMs, tapDir, maxWidth = 480)
+        val frameTap: InPipelineFrameTapEffect? = if (tapDir != null && plan.tier != StudioTimelineIr.RenderTier.TIER_0_PASSTHROUGH) {
+            InPipelineFrameTapEffect(verifyTimesMs, tapDir, maxWidth = 480)
         } else {
             null
         }
@@ -967,7 +967,7 @@ object PiStudioEngine {
         }
 
         frameTap?.awaitPendingEncodes(5_000L)
-        val capturedByReq = LinkedHashMap<Long, StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame>()
+        val capturedByReq = LinkedHashMap<Long, InPipelineFrameTapEffect.CapturedFrame>()
         for (cf in frameTap?.capturedFrames.orEmpty()) {
             capturedByReq.putIfAbsent(cf.requestedMs, cf)
         }
@@ -996,7 +996,7 @@ object PiStudioEngine {
                     val f = File(tapDir, "verify_${idx}_${reqMs}ms.jpg")
                     FileOutputStream(f).use { fos -> scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos) }
                     if (scaled !== bmp) scaled.recycle()
-                    capturedByReq[reqMs] = StudioGpuEffects.InPipelineFrameTapEffect.CapturedFrame(
+                    capturedByReq[reqMs] = InPipelineFrameTapEffect.CapturedFrame(
                         requestedMs = reqMs,
                         actualMs = reqMs,
                         file = f,

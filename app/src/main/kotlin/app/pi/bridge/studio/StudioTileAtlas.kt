@@ -748,7 +748,7 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
     if (p.length >= 3) {
       var t = parseInt(p[1], 10);
       var b = parseInt(p[2], 10);
-      if (isFinite(t) && isFinite(b)) {
+      if (isFinite(t) && isFinite(b) && t >= 0 && b >= 0) {
         var st = Math.max(0, Math.min(__piOutH, Math.floor(t * __piSy)));
         var sb = Math.max(st, Math.min(__piOutH, Math.ceil(b * __piSy)));
         head = p[0] + ':' + st + ':' + sb;
@@ -768,6 +768,18 @@ html,body{margin:0;padding:0;width:${safeOutW}px;height:${safeOutH}px;overflow:h
     try {
       var w = getCw();
       return (w && typeof w.__piExtractVideoGpuState === 'function') ? (w.__piExtractVideoGpuState() || '') : '';
+    } catch(_) { return ''; }
+  };
+  window.__piExtractAllVideoGpuStates = function(){
+    try {
+      var w = getCw();
+      return (w && typeof w.__piExtractAllVideoGpuStates === 'function') ? (w.__piExtractAllVideoGpuStates() || '') : '';
+    } catch(_) { return ''; }
+  };
+  window.__piPresampleAllVideoStates = function(timesCsv){
+    try {
+      var w = getCw();
+      return (w && typeof w.__piPresampleAllVideoStates === 'function') ? (w.__piPresampleAllVideoStates(timesCsv) || '') : '';
     } catch(_) { return ''; }
   };
 })();
