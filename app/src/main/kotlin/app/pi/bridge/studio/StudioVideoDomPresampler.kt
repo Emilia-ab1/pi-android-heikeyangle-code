@@ -299,7 +299,7 @@ internal class StudioPerVideoDomFxEffect(
                     )
                 }
 
-            private val passthroughProgram = compileProgram(PASSTHROUGH_FRAG_SHADER)
+            private val passthroughProgram = compileProgram(StudioGlShaders.PASSTHROUGH_FRAG_SHADER)
             private var fxProgram: GlProgram? = null
             private var outW = 1
             private var outH = 1

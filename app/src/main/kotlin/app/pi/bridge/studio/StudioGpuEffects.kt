@@ -106,8 +106,7 @@ object StudioGpuEffects {
                     transparentBackground = transparentBackground,
                     bgColorArgb = bgColorArgb,
                 )
-                private val cacheSessionPrefix =
-                    "${WebViewLocalMediaResponder.LOCAL_ASSET_PREFIX}__pi_r${renderCacheSessionSeq.incrementAndGet()}/"
+                private val cacheSessionPrefix = StudioWebViewRuntime.nextRenderCacheSessionPrefix()
                 private val sessionTilePath = "${cacheSessionPrefix}index.html"
                 private val sessionHostPath = "${cacheSessionPrefix}__pi_atlas_host.html"
                 private val surfaceTexture = SurfaceTexture(gl.oesTexId)
