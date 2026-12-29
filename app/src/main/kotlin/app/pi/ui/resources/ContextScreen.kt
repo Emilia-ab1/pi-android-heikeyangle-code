@@ -86,7 +86,7 @@ internal fun SystemPromptHostScreen(
     val model = remember(host) { host?.let { ResourcesModel(it, scope) } }
     var editPath by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(model) { model?.refresh() }
+    LaunchedEffect(model) { if (model != null && !model.hasLoaded) model.refresh() }
 
     Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding)) {
         if (model == null) {
@@ -105,14 +105,8 @@ internal fun SystemPromptHostScreen(
                 path = pathToEdit,
                 model = model,
                 contentPadding = contentPadding,
-                onClose = {
-                    editPath = null
-                    model.refresh()
-                },
-                onDeleted = {
-                    editPath = null
-                    model.refresh()
-                },
+                onClose = { editPath = null },
+                onDeleted = { editPath = null },
             )
         } else {
             ContextScreen(
@@ -295,7 +289,7 @@ internal fun ContextScreen(
                 PiTopBarIcon(
                     onClick = {
                         diskEpoch++
-                        model.refresh()
+                        model.refresh(fresh = true)
                     },
                     contentDescription = tr("刷新", "Refresh"),
                     icon = PiIcons.Refresh,

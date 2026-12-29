@@ -16,11 +16,22 @@ import { pathToFileURL } from "node:url";
 import { ERR, HostError, bad, str } from "../protocol.mjs";
 
 import { builtinExtensions } from "../controller.mjs";
+import { invalidateResourceCaches } from "../sdk-resolve-cache.mjs";
 
 const CORE_BUILTINS = ["codemode", "tool-search", "mcp"];
 
-async function importDist(controller, rel) {
-  return import(pathToFileURL(join(controller.cfg.piDir, "dist", rel)).href);
+const distModuleCache = new Map();
+function importDist(controller, rel) {
+  const file = join(controller.cfg.piDir, "dist", rel);
+  let promise = distModuleCache.get(file);
+  if (!promise) {
+    promise = import(pathToFileURL(file).href).catch((err) => {
+      distModuleCache.delete(file);
+      throw err;
+    });
+    distModuleCache.set(file, promise);
+  }
+  return promise;
 }
 
 function androidBuiltinNames(controller) {
@@ -217,7 +228,10 @@ export function register(reg, { controller }) {
     installFailures: failures(ctx),
   });
 
-  reg.add("resources.list", async () => full(await load()));
+  reg.add("resources.list", async (args) => {
+    if (args?.fresh === true) invalidateResourceCaches();
+    return full(await load());
+  });
 
   // 「现在到底加载了什么」：来自会话的 `ResourceLoader`（热重载后就是新的），与 `resources.list`
   // （开关清单，含没开的）互补——这里只有**实际生效**的，带描述、来源、冲突与错误。
@@ -245,6 +259,7 @@ export function register(reg, { controller }) {
     const enabled = ctx.list.toggleResource(item);
     await ctx.projectSettings.flush();
     if (ctx.projectSettings !== ctx.globalSettings) await ctx.globalSettings.flush();
+    invalidateResourceCaches();
     const result = { enabled: enabled ?? null, override: scope === "project" ? ctx.list.getProjectOverrideState(item) : null };
     ctx = await load();
     return { ...result, ...full(ctx) };

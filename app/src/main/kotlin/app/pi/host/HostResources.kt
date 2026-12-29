@@ -22,8 +22,12 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 class HostResources(private val commands: () -> HostCommands?) {
 
-    suspend fun list(): Parsed<PiResourceCatalog.Snapshot> =
-        run("resources.list", JsonObject(emptyMap()), PiResourceCatalog::parseSnapshot)
+    suspend fun list(fresh: Boolean = false): Parsed<PiResourceCatalog.Snapshot> =
+        run(
+            "resources.list",
+            if (fresh) JsonObject(mapOf("fresh" to JsonPrimitive(true))) else JsonObject(emptyMap()),
+            PiResourceCatalog::parseSnapshot,
+        )
 
     suspend fun toggle(layer: PiResourceCatalog.Layer, item: PiResourceCatalog.Item): Parsed<PiResourceCatalog.Toggled> =
         run(

@@ -91,7 +91,7 @@ internal fun ResourceTypeScreen(
             scrolled = scrolled,
             actions = {
                 app.pi.ui.PiTopBarIcon(
-                    onClick = { model.refresh() },
+                    onClick = { model.refresh(fresh = true) },
                     contentDescription = tr("刷新", "Refresh"),
                     icon = PiIcons.Refresh,
                 )
@@ -212,7 +212,7 @@ internal fun ResourceTypeScreen(
             loaded = model.loaded,
             onDismiss = { detail = null },
             onEdit = { path -> detail = null; onEdit(path) },
-            onDeleted = { detail = null; model.refresh() },
+            onDeleted = { detail = null },
         )
     }
     creatableOf(type)?.let { c ->

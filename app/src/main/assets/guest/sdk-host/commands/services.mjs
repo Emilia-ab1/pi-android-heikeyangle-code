@@ -7,6 +7,7 @@
 
 import { ERR, HostError, optStr, str } from "../protocol.mjs";
 import { toWire } from "./generic.mjs";
+import { invalidateResourceCaches } from "../sdk-resolve-cache.mjs";
 
 /** 一个 cwd 绑定的 PackageManager。设置读的是会话当前的 SettingsManager，所以和 pi 本身一致。 */
 function packageManager(controller) {
@@ -72,6 +73,7 @@ export function register(reg, { controller, bus }) {
     try {
       await controller.ensureHttpSettings?.();
       const result = await run(pm, { local: optStr(args, "scope") === "project" });
+      invalidateResourceCaches();
       return { opId, ...(result ?? {}), packages: withInfo(pm, pm.listConfiguredPackages()) };
     } catch (error) {
       if (error instanceof HostError) throw error;

@@ -817,6 +817,7 @@ export class Controller {
     this.ui.reset();
     this.clearToolRenderCache?.();
     this.hub.emit("ui.reset", {});
+    invalidateResourceCaches();
     try {
       await session.reload();
       this.extensionsBound = true;
@@ -888,6 +889,7 @@ export class Controller {
     }
     const session = this.requireSession();
     const now = this.#projectTrusted(cwd);
+    invalidateResourceCaches();
     session.settingsManager.setProjectTrusted(now.value);
     await this.reloadSession();
     if (now.undecided) this.hub.emit("project.trust.required", { cwd });
@@ -905,6 +907,7 @@ export class Controller {
     const now = this.#projectTrusted(cwd);
     const prevTrusted = session.settingsManager?.isProjectTrusted?.();
     if (typeof prevTrusted === "boolean" && now.value !== prevTrusted) {
+      invalidateResourceCaches();
       session.settingsManager.setProjectTrusted(now.value);
       await this.reloadSession();
     }

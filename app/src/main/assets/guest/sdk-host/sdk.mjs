@@ -12,6 +12,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { installResolveCache } from "./sdk-resolve-cache.mjs";
 
 const PKG = "@earendil-works/pi-coding-agent";
 let cached;
@@ -52,6 +53,7 @@ export function loadSdk(piDir) {
         cached = await import(PKG);
         via = "package";
       }
+      installResolveCache(cached);
       process.stderr.write(`[host] sdk via ${via} in ${Date.now() - started}ms\n`);
       return cached;
     } finally {

@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { ERR, HostError, bad, optStr, str } from "../protocol.mjs";
+import { invalidateResourceCaches } from "../sdk-resolve-cache.mjs";
 
 const MAX_READ_BYTES = 1024 * 1024;
 export const CONTEXT_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
@@ -205,6 +206,7 @@ export function register(reg, { controller }) {
       }
     }
     writeAtomic(path, text);
+    invalidateResourceCaches();
     return { path, ...stampOf(statSync(path)) };
   });
 
@@ -253,6 +255,7 @@ export function register(reg, { controller }) {
     if (existsSync(path)) throw new HostError(ERR.REJECTED, "已经有同名的了，请直接编辑它。");
     if (!classify(path, env())) throw new HostError(ERR.INTERNAL, "新建的位置不在资源白名单里（宿主 bug）。");
     writeAtomic(path, text);
+    invalidateResourceCaches();
     return { path, ...stampOf(statSync(path)) };
   });
 
@@ -265,9 +268,11 @@ export function register(reg, { controller }) {
     // 技能是目录：删它的 SKILL.md 就是删整个技能目录（连带 references/、scripts/）——只在目录**直接**挂在 skills 根下时。
     if (cls.kind === "skill" && basename(path) === "SKILL.md" && dirname(dirname(real(path))) === cls.root) {
       rmSync(dirname(path), { recursive: true, force: true });
+      invalidateResourceCaches();
       return { path: dirname(path), removed: "directory" };
     }
     rmSync(path, { force: true });
+    invalidateResourceCaches();
     return { path, removed: "file" };
   });
 }

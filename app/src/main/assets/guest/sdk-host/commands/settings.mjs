@@ -11,6 +11,7 @@
 
 import { ERR, HostError, bad, str } from "../protocol.mjs";
 import { toWire } from "./generic.mjs";
+import { invalidateResourceCaches } from "../sdk-resolve-cache.mjs";
 
 function sessionModelOverride(session, sm) {
   const cur = session?.model;
@@ -47,6 +48,7 @@ export function register(reg, { controller, hub }) {
       throw new HostError(ERR.REJECTED, String(error?.message ?? error));
     }
     await sm.flush();
+    invalidateResourceCaches();
     const errors = sm.drainErrors();
     if (errors.length) throw new HostError(ERR.REJECTED, errors.map((e) => String(e?.error?.message ?? e?.message ?? e)).join("; "));
     if (method === "setHttpIdleTimeoutMs") await controller.applyHttpSettings?.();
@@ -117,6 +119,7 @@ export function register(reg, { controller, hub }) {
     const prevWarming = sm.getCacheWarmingMode?.();
     const prevOverride = sessionModelOverride(controller.session, sm);
     await sm.reload();
+    invalidateResourceCaches();
     await controller.applyHttpSettings?.();
     await controller.reconcileProjectTrust?.();
     const session = controller.session;

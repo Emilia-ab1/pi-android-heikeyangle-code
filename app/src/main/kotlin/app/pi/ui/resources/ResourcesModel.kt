@@ -61,6 +61,7 @@ internal class ResourcesModel(
         private set
 
     private var refreshQueued = false
+    private var queuedFresh = false
     private val reloadMutex = Mutex()
 
     /** 项目没被信任时，项目层的东西 pi 根本不读：界面只给全局层。 */
@@ -68,17 +69,23 @@ internal class ResourcesModel(
 
     val effectiveLayer: Layer get() = if (projectUsable) layer else Layer.Global
 
-    fun refresh() {
+    fun refresh(fresh: Boolean = false) {
         if (loading) {
-            refreshQueued = true
+            if (fresh) {
+                refreshQueued = true
+                queuedFresh = true
+            }
             return
         }
         loading = true
         scope.launch {
             try {
+                var nextFresh = fresh
                 do {
                     refreshQueued = false
-                    readAll()
+                    queuedFresh = false
+                    readAll(fresh = nextFresh)
+                    nextFresh = queuedFresh
                 } while (refreshQueued)
             } finally {
                 loading = false
@@ -86,9 +93,9 @@ internal class ResourcesModel(
         }
     }
 
-    private suspend fun readAll() {
+    private suspend fun readAll(fresh: Boolean = false) {
         coroutineScope {
-            val list = async { access.resources.list() }
+            val list = async { access.resources.list(fresh = fresh) }
             val live = async { access.resources.loaded() }
             val tr = async { access.resources.trustState() }
             val diag = async { access.resources.catalogDiagnostics() }

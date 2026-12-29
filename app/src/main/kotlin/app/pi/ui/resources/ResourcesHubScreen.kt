@@ -18,7 +18,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -114,8 +113,6 @@ internal fun ResourcesHubScreen(
         if (startOnProject) model?.layer = app.pi.packages.PiResourceCatalog.Layer.Project
         model?.refresh()
     }
-    // 回到枢纽（例如从包页回来）时数字可能变了：重读一次。
-    DisposableEffect(page) { onDispose { if (page != "hub") model?.refresh() } }
 
     Column(Modifier.fillMaxSize().settingsPageTopInset(contentPadding).piPredictiveBackTransform(backState)) {
         if (host == null || model == null) {
@@ -142,8 +139,8 @@ internal fun ResourcesHubScreen(
                         path = editPath,
                         model = model,
                         contentPadding = contentPadding,
-                        onClose = { page = editReturn; model.refresh() },
-                        onDeleted = { page = editReturn; model.refresh() },
+                        onClose = { page = editReturn },
+                        onDeleted = { page = editReturn },
                     )
                     "ext", "skills", "prompts", "themes" -> ResourceTypeScreen(
                         type = typeOfPage(targetPage),
@@ -253,7 +250,7 @@ private fun Hub(
         title = tr("扩展与资源", "Extensions & Resources"),
         onBack = onBack,
         scrolled = scrolled,
-        actions = { PiTopBarIcon(onClick = { model.refresh() }, contentDescription = tr("刷新", "Refresh"), icon = PiIcons.Refresh) },
+        actions = { PiTopBarIcon(onClick = { model.refresh(fresh = true) }, contentDescription = tr("刷新", "Refresh"), icon = PiIcons.Refresh) },
     )
     val ov = overview(model.loaded, model.snapshot, model.effectiveLayer)
     val played = remember { mutableSetOf<Any>() }
