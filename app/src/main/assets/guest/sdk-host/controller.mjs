@@ -18,6 +18,7 @@ import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { loadSdk, sdkVia } from "./sdk.mjs";
 import { ERR, HostError } from "./protocol.mjs";
+import { invalidateResourceCaches } from "./sdk-resolve-cache.mjs";
 import { STATE_EVENTS, createStatePusher, snapshotOf } from "./state.mjs";
 
 /** 去掉 message_update 里每个增量都带着的整条 partial（pi 的 `modes/json-event.js` 同款，体积差一个数量级）。 */
