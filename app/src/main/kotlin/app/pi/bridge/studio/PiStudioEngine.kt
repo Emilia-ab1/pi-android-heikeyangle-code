@@ -829,7 +829,13 @@ object PiStudioEngine {
                     .sortedBy { it.first.timelineStartMs }
                 StudioMedia3Pipeline.appendDecoupledClipAudioSequences(context, baseDir, sortedPairs, audioSeqs)
             }
-            StudioMedia3Pipeline.appendAudioTrackSequences(context, ir, baseDir, audioSeqs)
+            StudioMedia3Pipeline.appendAudioTrackSequences(
+                context = context,
+                ir = ir,
+                baseDir = baseDir,
+                sequences = audioSeqs,
+                clipProbes = plan.clipProbes,
+            )
             if (audioSeqs.isEmpty()) {
                 throw DeviceActionException(
                     DeviceDenial(DeviceDenial.BAD_REQUEST, "WAV 导出需要至少一条包含音频的片段或 audioTracks。", stage = "render"),

@@ -53,6 +53,8 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -141,6 +143,14 @@ object StudioMedia3Effects {
 
     data class SpeedSegmentSpec(val startMs: Long, val endMs: Long? = null, val speed: Float) {
         fun fingerprint(): String = toString()
+    }
+
+    data class VolumeAutomationPoint(
+        val timeMs: Long,
+        val value: Float,
+        val curve: Float = 0f,
+    ) {
+        fun fingerprint(): String = "$timeMs:$value:$curve"
     }
 
     // --------------------------------------------------- Helpers ----
@@ -814,5 +824,212 @@ object StudioMedia3Effects {
         } else {
             listOf(fadeProcessor)
         }
+    }
+
+    data class RateAutomationPoint(
+        val timeMs: Long,
+        val rate: Float,
+        val curve: Float = 0f,
+    )
+
+    private fun bendAutomationCurve(u: Double, curve: Float): Double {
+        val clampedU = u.coerceIn(0.0, 1.0)
+        val c = curve.coerceIn(-1f, 1f)
+        if (abs(c) < 1e-4f) return clampedU
+        val exp = 2.0.pow((-c * 2.0).toDouble())
+        return clampedU.pow(exp).coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * Converts `data-automation` `rate` lane points into piecewise-constant [SpeedSegmentSpec]s
+     * fed directly to official Media3 [SpeedProvider] (ratio-eased per HyperFrames spec).
+     */
+    fun buildSpeedSegmentsFromRatePoints(points: List<RateAutomationPoint>): List<SpeedSegmentSpec> {
+        if (points.isEmpty()) return emptyList()
+        val sorted = points.map {
+            RateAutomationPoint(
+                timeMs = it.timeMs.coerceAtLeast(0L),
+                rate = it.rate.coerceIn(0.25f, 8f),
+                curve = it.curve.coerceIn(-1f, 1f),
+            )
+        }.sortedBy { it.timeMs }
+        val out = ArrayList<SpeedSegmentSpec>(sorted.size * 2)
+        val first = sorted.first()
+        if (first.timeMs > 0L) {
+            out.add(SpeedSegmentSpec(startMs = 0L, endMs = first.timeMs, speed = first.rate))
+        }
+        for (i in 0 until sorted.lastIndex) {
+            val p0 = sorted[i]
+            val p1 = sorted[i + 1]
+            val dt = p1.timeMs - p0.timeMs
+            if (dt <= 0L) continue
+            if (abs(p1.rate - p0.rate) < 0.01f || dt < 150L) {
+                out.add(SpeedSegmentSpec(startMs = p0.timeMs, endMs = p1.timeMs, speed = p0.rate))
+            } else {
+                val steps = (dt / 150L).toInt().coerceIn(2, 24)
+                val ratio = p1.rate.toDouble() / p0.rate.toDouble()
+                for (s in 0 until steps) {
+                    val segStart = p0.timeMs + (dt * s) / steps
+                    val segEnd = if (s == steps - 1) p1.timeMs else p0.timeMs + (dt * (s + 1)) / steps
+                    if (segEnd <= segStart) continue
+                    val uMid = (s + 0.5) / steps.toDouble()
+                    val eased = bendAutomationCurve(uMid, p0.curve)
+                    val speed = (p0.rate.toDouble() * ratio.pow(eased)).toFloat().coerceIn(0.25f, 8f)
+                    out.add(SpeedSegmentSpec(startMs = segStart, endMs = segEnd, speed = speed))
+                }
+            }
+        }
+        val last = sorted.last()
+        out.add(SpeedSegmentSpec(startMs = last.timeMs, endMs = null, speed = last.rate))
+        return out
+    }
+
+    /**
+     * Builds an official Media3 [GainProcessor.GainProvider] for a `[0f, 1f]` volume automation
+     * envelope (holds first value before first point and last value after last point).
+     * Returns `null` when the curve is uniformly unity (`1.0`).
+     */
+    fun buildVolumeAutomationGainProvider(
+        points: List<VolumeAutomationPoint>,
+        itemOffsetMs: Long = 0L,
+    ): GainProcessor.GainProvider? {
+        if (points.isEmpty()) return null
+        val sorted = points.map {
+            VolumeAutomationPoint(
+                timeMs = it.timeMs.coerceAtLeast(0L),
+                value = it.value.coerceIn(0f, 1f),
+                curve = it.curve.coerceIn(-1f, 1f),
+            )
+        }.sortedBy { it.timeMs }
+        if (sorted.all { it.value >= 0.9999f }) return null
+
+        val lastIdx = sorted.lastIndex
+        val first = sorted[0]
+        val last = sorted[lastIdx]
+
+        fun upperBoundSegment(tMs: Double): Int {
+            var lo = 0
+            var hi = lastIdx
+            while (lo + 1 < hi) {
+                val mid = (lo + hi) ushr 1
+                if (sorted[mid].timeMs.toDouble() <= tMs) lo = mid else hi = mid
+            }
+            return lo
+        }
+
+        return object : GainProcessor.GainProvider {
+            override fun getGainFactorAtSamplePosition(samplePosition: Long, sampleRate: Int): Float {
+                val sr = sampleRate.coerceAtLeast(1)
+                val tMs = itemOffsetMs.toDouble() + (samplePosition.coerceAtLeast(0L).toDouble() * 1000.0) / sr.toDouble()
+                if (tMs < first.timeMs.toDouble()) return first.value
+                if (tMs >= last.timeMs.toDouble()) return last.value
+                val lo = upperBoundSegment(tMs)
+                val p0 = sorted[lo]
+                val p1 = sorted[lo + 1]
+                val span = (p1.timeMs - p0.timeMs).toDouble()
+                if (span <= 0.0) return p1.value
+                val u = ((tMs - p0.timeMs.toDouble()) / span).coerceIn(0.0, 1.0)
+                val eased = bendAutomationCurve(u, p0.curve)
+                return (p0.value.toDouble() + (p1.value - p0.value).toDouble() * eased).toFloat().coerceIn(0f, 1f)
+            }
+
+            override fun isUnityUntil(samplePosition: Long, sampleRate: Int): Long {
+                val pos = samplePosition.coerceAtLeast(0L)
+                val sr = sampleRate.coerceAtLeast(1)
+                val g = getGainFactorAtSamplePosition(pos, sr)
+                if (g != 1f) return C.TIME_UNSET
+                val tMs = itemOffsetMs.toDouble() + (pos.toDouble() * 1000.0) / sr.toDouble()
+                if (tMs >= last.timeMs.toDouble() && last.value >= 1f) {
+                    return C.TIME_END_OF_SOURCE
+                }
+                val maxFiniteEnd = pos + sr.toLong() * 60L
+                if (tMs < first.timeMs.toDouble() && first.value >= 1f) {
+                    val endSample = floor(((first.timeMs - itemOffsetMs).toDouble() * sr.toDouble()) / 1000.0).toLong()
+                    return endSample.coerceIn(pos + 1L, maxFiniteEnd)
+                }
+                val lo = upperBoundSegment(tMs)
+                val p0 = sorted[lo]
+                val p1 = sorted[lo + 1]
+                if (p0.value >= 1f && p1.value >= 1f) {
+                    val endSample = floor(((p1.timeMs - itemOffsetMs).toDouble() * sr.toDouble()) / 1000.0).toLong()
+                    return endSample.coerceIn(pos + 1L, maxFiniteEnd)
+                }
+                return pos + 1L
+            }
+        }
+    }
+
+    /** Wraps [buildVolumeAutomationGainProvider] in Media3's official [GainProcessor]. */
+    fun buildVolumeAutomationGainProcessor(
+        points: List<VolumeAutomationPoint>,
+        itemOffsetMs: Long = 0L,
+    ): GainProcessor? = buildVolumeAutomationGainProvider(points, itemOffsetMs)?.let { GainProcessor(it) }
+
+    /**
+     * Converts timeline-global duck windows (`[startMs, endMs]`) into smooth attack/release
+     * [VolumeAutomationPoint]s (merging windows separated by `<= attackMs + releaseMs` to avoid
+     * pumping) so auto-ducking runs directly on Media3's official [GainProcessor].
+     */
+    fun buildDuckingAutomationPoints(
+        duckWindowsMs: List<LongRange>,
+        duckGainLinear: Float,
+        attackMs: Long = 40L,
+        releaseMs: Long = 120L,
+    ): List<VolumeAutomationPoint> {
+        val gain = duckGainLinear.coerceIn(0f, 1f)
+        if (duckWindowsMs.isEmpty() || gain >= 0.9999f) return emptyList()
+        val safeAttack = attackMs.coerceAtLeast(0L)
+        val safeRelease = releaseMs.coerceAtLeast(0L)
+        val valid = duckWindowsMs
+            .map { LongRange(it.first.coerceAtLeast(0L), it.last) }
+            .filter { it.last > it.first }
+            .sortedBy { it.first }
+        if (valid.isEmpty()) return emptyList()
+
+        val mergeGap = safeAttack + safeRelease
+        val merged = ArrayList<LongRange>(valid.size)
+        var cur = valid[0]
+        for (i in 1 until valid.size) {
+            val next = valid[i]
+            if (next.first <= cur.last + mergeGap) {
+                cur = LongRange(cur.first, maxOf(cur.last, next.last))
+            } else {
+                merged.add(cur)
+                cur = next
+            }
+        }
+        merged.add(cur)
+
+        val points = ArrayList<VolumeAutomationPoint>(merged.size * 4)
+        for (win in merged) {
+            val rampInStart = (win.first - safeAttack).coerceAtLeast(0L)
+            val rampInEnd = win.first
+            if (rampInEnd > rampInStart) {
+                points.add(VolumeAutomationPoint(rampInStart, 1f))
+                points.add(VolumeAutomationPoint(rampInEnd, gain))
+            } else {
+                points.add(VolumeAutomationPoint(0L, gain))
+            }
+            points.add(VolumeAutomationPoint(win.last, gain))
+            points.add(VolumeAutomationPoint(win.last + safeRelease, 1f))
+        }
+        return points
+    }
+
+    /** Runs timeline-global ducking through Media3's official [GainProcessor] with zero custom PCM loops. */
+    fun buildDuckingGainProcessor(
+        duckWindowsMs: List<LongRange>,
+        duckGainLinear: Float,
+        itemTimelineStartMs: Long = 0L,
+        attackMs: Long = 40L,
+        releaseMs: Long = 120L,
+    ): GainProcessor? {
+        val points = buildDuckingAutomationPoints(
+            duckWindowsMs = duckWindowsMs,
+            duckGainLinear = duckGainLinear,
+            attackMs = attackMs,
+            releaseMs = releaseMs,
+        )
+        return buildVolumeAutomationGainProcessor(points, itemOffsetMs = itemTimelineStartMs)
     }
 }

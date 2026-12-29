@@ -13,6 +13,8 @@ import app.pi.bridge.media.MediaAnalyzerEngine
 import app.pi.bridge.media.PiMuxerFactory
 import app.pi.bridge.studio.PiStudioEngine
 import app.pi.bridge.studio.StudioGpuEffects
+import app.pi.bridge.studio.StudioMedia3Effects
+import app.pi.bridge.studio.StudioMedia3Pipeline
 import app.pi.bridge.studio.StudioSmartPlanner
 import app.pi.bridge.studio.StudioTimelineIr
 import org.json.JSONArray
@@ -1922,6 +1924,229 @@ class StudioV4EngineTest {
         assertTrue(shimmed.contains("html{margin:0!important;padding:0!important;width:3840px!important;height:2160px!important;"))
         assertTrue(shimmed.contains("body{margin:0!important;padding:0!important;width:3840px!important;height:2160px!important;"))
         assertFalse(shimmed.contains("transform:scale("))
+    }
+
+    @Test
+    fun `compileHyperFramesHtml parses data-automation volume and rate lanes, data-duck-windows, and warns on data-fx-chain`() {
+        val html = """
+            <!doctype html>
+            <html>
+            <body>
+              <div data-composition-id="mix" data-width="1080" data-height="1920" data-fps="30" data-duration="8s">
+                <video id="v1" src="/workspace/v.mp4" data-start="0s" data-duration="8s"
+                  data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":1},{"t":2,"v":0.4}]},{"target":"rate","points":[{"t":0,"v":1},{"t":4,"v":2}]}]}'></video>
+                <audio id="bgm" src="/workspace/bgm.mp3" data-start="0s" data-duration="8s" data-volume="0.8"
+                  data-duck-db="-18"
+                  data-duck-windows='[[1000,3000],[5000,7000]]'
+                  data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":1},{"t":1.5,"v":0.25,"curve":0.5},{"t":4,"v":1}]},{"target":"fx.n1.gain","points":[{"t":0,"v":0}]}]}'
+                  data-fx-chain='{"version":1,"nodes":[{"type":"highpass","id":"n1","params":{"frequency":80}}]}'
+                  loop></audio>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val ir = StudioTimelineIr.compileHyperFramesHtml(html, baseDir = null)
+        assertFalse(ir.hasBlockingErrors())
+
+        // Video clip volume + ratio-eased rate lanes
+        assertEquals(1, ir.videoClips.size)
+        val vid = ir.videoClips[0]
+        assertEquals(2, vid.volumeAutomation.size)
+        assertEquals(0L, vid.volumeAutomation[0].timeMs)
+        assertEquals(1f, vid.volumeAutomation[0].value, 1e-4f)
+        assertEquals(2000L, vid.volumeAutomation[1].timeMs)
+        assertEquals(0.4f, vid.volumeAutomation[1].value, 1e-4f)
+        assertTrue("Video rate lane must populate speedSegments", vid.speedSegments.size >= 2)
+        val sp = StudioMedia3Effects.buildSpeedProvider(vid.speed, vid.speedSegments)
+        assertNotNull(sp)
+        // Ratio easing: halfway between 1x and 2x is sqrt(2) ~= 1.414
+        assertEquals(1.414f, sp!!.getSpeed(2_000_000L), 0.12f)
+        assertEquals(2.0f, sp.getSpeed(4_500_000L), 0.05f)
+
+        // Audio track data-duck-windows + data-automation volume lane
+        assertEquals(1, ir.audioTracks.size)
+        val bgm = ir.audioTracks[0]
+        assertTrue("data-duck-windows implies autoDuck=true", bgm.autoDuck)
+        assertEquals(-18.0, bgm.duckDb, 1e-4)
+        assertEquals(listOf(1000L..3000L, 5000L..7000L), bgm.duckWindowsMs)
+        assertEquals(3, bgm.volumeAutomation.size)
+        assertEquals(1500L, bgm.volumeAutomation[1].timeMs)
+        assertEquals(0.25f, bgm.volumeAutomation[1].value, 1e-4f)
+        assertEquals(0.5f, bgm.volumeAutomation[1].curve, 1e-4f)
+
+        // Unsupported desktop Web Audio data-fx-chain and fx.* lane emit explicit warnings
+        val fxWarnings = ir.issues.filter { it.rule == "unsupported-web-audio-fx" }
+        assertTrue("Expected warnings for data-fx-chain and fx.* target", fxWarnings.size >= 2)
+
+        // Changing volumeAutomation MUST invalidate contentFingerprint
+        val irChanged = StudioTimelineIr.compileHyperFramesHtml(html.replace("0.25", "0.5"), baseDir = null)
+        assertNotEquals(ir.contentFingerprint(), irChanged.contentFingerprint())
+    }
+
+    @Test
+    fun `parseTimelineJson supports automation and volumeAutomation and blocks audio transmux passthrough`() {
+        val spec = JSONObject()
+            .put(
+                "clips",
+                JSONArray().put(
+                    JSONObject()
+                        .put("src", "/workspace/v.mp4")
+                        .put("durationMs", 4000)
+                        .put(
+                            "volumeAutomation",
+                            JSONArray()
+                                .put(JSONObject().put("timeMs", 0).put("value", 1.0))
+                                .put(JSONObject().put("timeMs", 2000).put("value", 0.3)),
+                        ),
+                ),
+            )
+            .put(
+                "audioTracks",
+                JSONArray().put(
+                    JSONObject()
+                        .put("src", "/workspace/bgm.m4a")
+                        .put("autoDuck", true)
+                        .put(
+                            "automation",
+                            JSONObject().put(
+                                "lanes",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("target", "volume")
+                                        .put(
+                                            "points",
+                                            JSONArray()
+                                                .put(JSONObject().put("t", 0.0).put("v", 1.0))
+                                                .put(JSONObject().put("t", 3.0).put("v", 0.2)),
+                                        ),
+                                ),
+                            ),
+                        ),
+                ),
+            )
+
+        val ir = StudioTimelineIr.parseTimelineJson(spec)
+        assertFalse(ir.hasBlockingErrors())
+        assertEquals(2, ir.videoClips[0].volumeAutomation.size)
+        assertEquals(0.3f, ir.videoClips[0].volumeAutomation[1].value, 1e-4f)
+        assertEquals(2, ir.audioTracks[0].volumeAutomation.size)
+        assertEquals(3000L, ir.audioTracks[0].volumeAutomation[1].timeMs)
+        assertEquals(0.2f, ir.audioTracks[0].volumeAutomation[1].value, 1e-4f)
+
+        // A single video clip with volumeAutomation (and no audioTracks) must NOT transmux audio blindly
+        val clipOnlyIr = ir.copy(audioTracks = emptyList())
+        val compatibleProbe = StudioSmartPlanner.StreamProbe(
+            valid = true,
+            width = 1080,
+            height = 1920,
+            durationMs = 4000L,
+            videoMime = "video/avc",
+            hasAudio = true,
+            audioMime = "audio/mp4a-latm",
+            sampleRate = 48_000,
+            channelCount = 2,
+        )
+        val decision = StudioSmartPlanner.evaluatePassthrough(clipOnlyIr, listOf(compatibleProbe))
+        assertFalse("Clip with volumeAutomation must not transmux raw audio", decision.canTransmuxAudio)
+    }
+
+    @Test
+    fun `official Media3 GainProcessor applies volume automation envelope, unity regions, and step jumps on PCM`() {
+        val sr = 10_000
+        // Hold 1.0 from 0..500ms (unity bulk copy), ramp 1.0 -> 0.2 over 500..1500ms, step 0.2 -> 1.0 at 1500ms, hold 1.0 to end
+        val points = listOf(
+            StudioMedia3Effects.VolumeAutomationPoint(timeMs = 500L, value = 1.0f),
+            StudioMedia3Effects.VolumeAutomationPoint(timeMs = 1500L, value = 0.2f),
+            StudioMedia3Effects.VolumeAutomationPoint(timeMs = 1500L, value = 1.0f),
+        )
+        val proc = StudioMedia3Effects.buildVolumeAutomationGainProcessor(points)
+        assertNotNull(proc)
+        proc!!.configure(AudioProcessor.AudioFormat(sr, 1, C.ENCODING_PCM_16BIT))
+        proc.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        assertTrue("Non-unity volume automation GainProcessor must be active", proc.isActive())
+
+        val totalFrames = sr * 2 // 2000ms
+        val inBuf = ByteBuffer.allocate(totalFrames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(totalFrames) { inBuf.putShort(20_000) }
+        inBuf.flip()
+        proc.queueInput(inBuf)
+        val outBuf = proc.output
+        val out = ShortArray(totalFrames) { outBuf.short }
+
+        // 200ms (before first point 500ms): holds unity 20000
+        assertEquals(20_000, out[2000].toInt())
+        // 1000ms (midpoint of 500..1500ms ramp 1.0 -> 0.2): ~0.6 * 20000 = 12000
+        assertTrue("Expected ~12000 at 1000ms, got ${out[10000]}", out[10000] in 11_700..12_300)
+        // 1490ms (just before step at 1500ms): close to 0.2 * 20000 = 4000
+        assertTrue("Expected ~4160 at 1490ms, got ${out[14900]}", out[14900] in 3_900..4_500)
+        // 1700ms (after step back to 1.0 at 1500ms): holds unity 20000
+        assertEquals(20_000, out[17000].toInt())
+
+        // All-unity points return null (zero overhead)
+        assertNull(
+            StudioMedia3Effects.buildVolumeAutomationGainProcessor(
+                listOf(
+                    StudioMedia3Effects.VolumeAutomationPoint(0L, 1f),
+                    StudioMedia3Effects.VolumeAutomationPoint(2000L, 1f),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `official Media3 GainProcessor ducking, loop unrolling, and speed-mapped windows stay aligned across loops`() {
+        val sr = 10_000
+        // Simulate unrolled loop slice #2 starting at global 6000ms, lasting 4000ms (6000..10000ms),
+        // with two close speech windows [7000..7800] and [7900..8500] (gap 100ms <= 160ms -> merged smoothly)
+        val duckProc = StudioMedia3Effects.buildDuckingGainProcessor(
+            duckWindowsMs = listOf(7000L..7800L, 7900L..8500L),
+            duckGainLinear = 0.2f,
+            itemTimelineStartMs = 6000L,
+        )
+        assertNotNull(duckProc)
+        duckProc!!.configure(AudioProcessor.AudioFormat(sr, 1, C.ENCODING_PCM_16BIT))
+        duckProc.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+        val totalFrames = sr * 4 // 4000ms (global 6000..10000ms)
+        val inBuf = ByteBuffer.allocate(totalFrames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(totalFrames) { inBuf.putShort(20_000) }
+        inBuf.flip()
+        duckProc.queueInput(inBuf)
+        val outBuf = duckProc.output
+        val out = ShortArray(totalFrames) { outBuf.short }
+
+        // Global 6500ms (local 500ms): full unity 20000
+        assertEquals(20_000, out[5000].toInt())
+        // Global 7400ms (local 1400ms): ducked to 0.2 * 20000 = 4000
+        assertEquals(4_000, out[14000].toInt())
+        // Global 7850ms (local 1850ms, 100ms gap between windows): stays smoothly ducked without pumping!
+        assertEquals(4_000, out[18500].toInt())
+        // Global 8800ms (local 2800ms, > 120ms after 8500ms): recovered to unity 20000
+        assertEquals(20_000, out[28000].toInt())
+
+        // Loop slice unrolling: 15s total with 6s BGM -> 3 slices (0..6s, 6..12s, 12..15s)
+        val slices = StudioMedia3Pipeline.computeLoopSliceSpecs(
+            totalDurationMs = 15_000L,
+            singleLoopDurationMs = 6_000L,
+            inMs = 0L,
+            explicitOutMs = null,
+        )
+        assertEquals(3, slices.size)
+        assertEquals(0L, slices[0].localOffsetMs)
+        assertNull("Non-final unrolled slices stay unclipped when no explicit outMs", slices[0].clipEndMs)
+        assertEquals(6_000L, slices[1].localOffsetMs)
+        assertEquals(12_000L, slices[2].localOffsetMs)
+        assertEquals(3_000L, slices[2].clipEndMs)
+
+        // Speed-mapped speech interval mapping: 2x video clip at timelineStartMs=1000, source speech [1000..3000] -> output [1500..2500]
+        val mapped = StudioMedia3Pipeline.mapClipIntervalsToTimelineWindows(
+            intervals = listOf(AudioDspMath.TimeIntervalMs(1000L, 3000L)),
+            timelineStartMs = 1000L,
+            maxTimelineDurMs = 4000L,
+            baseSpeed = 2.0f,
+        )
+        assertEquals(listOf(1500L..2500L), mapped)
     }
 }
 

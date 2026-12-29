@@ -4946,6 +4946,7 @@ void main() {
         duckWindowsMs: List<LongRange> = emptyList(),
         private val duckGainLinear: Float = 0.2f,
         private val timelineStartMs: Long = 0L,
+        private val localStartOffsetMs: Long = 0L,
     ) : BaseAudioProcessor() {
 
         private val mergedDuckWindows: List<LongRange> = mergeDuckWindows(duckWindowsMs)
@@ -4983,7 +4984,13 @@ void main() {
             sampleRate = pendingSampleRate
             channels = pendingChannels
             isFloat = pendingIsFloat
-            localFrames = 0L
+            val offsetUs = streamMetadata.positionOffsetUs
+            val streamOffsetFrames = if (offsetUs != C.TIME_UNSET && offsetUs > 0L) {
+                (offsetUs * sampleRate) / 1_000_000L
+            } else {
+                0L
+            }
+            localFrames = (localStartOffsetMs.coerceAtLeast(0L) * sampleRate) / 1000L + streamOffsetFrames
             duckCursor = 0
             currentDuckGain = 1f
         }

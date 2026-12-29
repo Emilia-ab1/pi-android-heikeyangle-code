@@ -10,6 +10,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -74,6 +75,7 @@ object StudioTimelineIr {
         val zIndex: Int = 0,
         val videoEffects: List<StudioMedia3Effects.VideoEffectSpec> = emptyList(),
         val audioEffects: List<StudioMedia3Effects.AudioEffectSpec> = emptyList(),
+        val volumeAutomation: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList(),
     )
 
     data class AudioTrackIr(
@@ -91,6 +93,7 @@ object StudioTimelineIr {
         val duckDb: Double = -14.0,
         val duckWindowsMs: List<LongRange> = emptyList(),
         val audioEffects: List<StudioMedia3Effects.AudioEffectSpec> = emptyList(),
+        val volumeAutomation: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList(),
     )
 
     data class SceneSlotIr(
@@ -162,10 +165,12 @@ object StudioTimelineIr {
                 for (sp in c.speedSegments) feed("${sp.fingerprint()}|")
                 for (ve in c.videoEffects) feed("${ve.fingerprint()}|")
                 for (ae in c.audioEffects) feed("${ae.fingerprint()}|")
+                for (vp in c.volumeAutomation) feed("VA:${vp.fingerprint()}|")
             }
             for (a in audioTracks) {
                 feed("A:${a.id}:${a.src}:${a.timelineStartMs}:${a.inMs}:${a.outMs}:${a.durationMs}:${a.volume}:${a.fadeInMs}:${a.fadeOutMs}:${a.loop}:${a.autoDuck}:${a.duckDb}:${a.duckWindowsMs}|")
                 for (ae in a.audioEffects) feed("${ae.fingerprint()}|")
+                for (vp in a.volumeAutomation) feed("VA:${vp.fingerprint()}|")
             }
             for (ve in videoEffects) feed("G${ve.fingerprint()}|")
             for (ae in audioEffects) feed("G${ae.fingerprint()}|")
@@ -395,12 +400,32 @@ object StudioTimelineIr {
             }
             val rawStart = attrOrParent("data-start")
             val startMs = parseDurationMs(rawStart) ?: 0L
+            val clipId = el.id().ifBlank { "video_$idx" }
+            val parsedAuto = parseAutomationRaw(
+                raw = el.attr("data-automation"),
+                scope = "<video id=\"$clipId\">",
+                allowRate = true,
+                issues = issues,
+            )
+            val rateSegments = parsedAuto.rateSegments
             val speed = (el.attr("data-speed").ifBlank { el.attr("data-playback-rate") }).toFloatOrNull()?.coerceIn(0.25f, 8f) ?: 1f
             val inMs = parseDurationMs(attrOrParent("data-in", "in", "data-media-start", "data-trim-start", "data-source-start", "data-src-start")) ?: 0L
             val rawOutMs = parseDurationMs(attrOrParent("data-out", "out", "data-trim-end", "data-source-end", "data-src-end"))
             val rawDurMs = parseDurationMs(attrOrParent("data-duration"))
-            val outMs = rawOutMs ?: rawDurMs?.let { inMs + (it * speed.toDouble()).roundToLong().coerceAtLeast(1L) }
-            val durMs = rawDurMs ?: rawOutMs?.let { ((it - inMs).coerceAtLeast(0L) / speed.toDouble()).roundToLong() }
+            val outMs = rawOutMs ?: rawDurMs?.let {
+                inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(
+                    outputLocalMs = it,
+                    baseSpeed = speed,
+                    segments = rateSegments,
+                ).coerceAtLeast(1L)
+            }
+            val durMs = rawDurMs ?: rawOutMs?.let {
+                StudioMedia3Effects.computeSpeedMappedDurationMs(
+                    rawDurationMs = (it - inMs).coerceAtLeast(0L),
+                    baseSpeed = speed,
+                    segments = rateSegments,
+                )
+            }
             val muted = el.hasAttr("muted") || el.attr("data-muted") == "true" || el.attr("data-has-audio") == "false"
             val rawVolAttr = el.attr("data-volume").trim()
             if (rawVolAttr.isNotEmpty()) {
@@ -410,7 +435,7 @@ object StudioTimelineIr {
                         LintIssue(
                             severity = "warning",
                             rule = "media-invalid-data-volume",
-                            message = "<video id=\"${el.id().ifBlank { "video_$idx" }}\"> 的 data-volume=\"$rawVolAttr\" 无效或超出 0..3.98（1.0 = 0 dB，3.98 = +12 dB）。",
+                            message = "<video id=\"$clipId\"> 的 data-volume=\"$rawVolAttr\" 无效或超出 0..3.98（1.0 = 0 dB，3.98 = +12 dB）。",
                             fix = "请改为 0 到 3.98 之间的线性增益数字（例如 0.8 或 1.0）。",
                         ),
                     )
@@ -434,14 +459,14 @@ object StudioTimelineIr {
                     LintIssue(
                         severity = "warning",
                         rule = "video-mix-blend-mode-unsupported",
-                        message = "<video id=\"${el.id().ifBlank { "video_$idx" }}\"> 使用了 mix-blend-mode: $modeName；Tier 2 支持直接对 <video> 应用 2D/3D transform、filter、clip-path、border-radius、opacity 与双停点 mask-image（含多路视频透明叠加），但不支持视频层之间或与默认纯黑画布的 mix-blend-mode 混合。",
+                        message = "<video id=\"$clipId\"> 使用了 mix-blend-mode: $modeName；Tier 2 支持直接对 <video> 应用 2D/3D transform、filter、clip-path、border-radius、opacity 与双停点 mask-image（含多路视频透明叠加），但不支持视频层之间或与默认纯黑画布的 mix-blend-mode 混合。",
                         fix = "请改用 opacity、clip-path、gradient mask-image 实现叠层透明过渡，或移除 <video> 上的 mix-blend-mode（纯 HTML/Canvas 元素之间仍可正常使用 mix-blend-mode）。",
                     ),
                 )
             }
             videoClips.add(
                 VideoClipIr(
-                    id = el.id().ifBlank { "video_$idx" },
+                    id = clipId,
                     src = src,
                     isImage = false,
                     timelineStartMs = startMs,
@@ -451,12 +476,14 @@ object StudioTimelineIr {
                     durationMs = durMs,
                     hasExplicitDuration = rawDurMs != null,
                     speed = speed,
+                    speedSegments = rateSegments,
                     hasAudio = !muted,
                     volume = vol,
                     fadeInMs = fadeIn,
                     fadeOutMs = fadeOut,
                     rect = null,
                     zIndex = zIdx,
+                    volumeAutomation = parsedAuto.volumePoints,
                 ),
             )
             if (durMs != null) declaredDurMs = max(declaredDurMs, startMs + durMs)
@@ -467,6 +494,7 @@ object StudioTimelineIr {
         for ((idx, el) in doc.select("audio").withIndex()) {
             val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }.trim()
             if (src.isEmpty()) continue
+            val trackId = el.id().ifBlank { "audio_$idx" }
             val startMs = parseDurationMs(el.attr("data-start")) ?: 0L
             val inMs = parseDurationMs(el.attr("data-in").ifBlank { el.attr("data-media-start") }) ?: 0L
             val rawOutMs = parseDurationMs(el.attr("data-out"))
@@ -481,7 +509,7 @@ object StudioTimelineIr {
                         LintIssue(
                             severity = "warning",
                             rule = "media-invalid-data-volume",
-                            message = "<audio id=\"${el.id().ifBlank { "audio_$idx" }}\"> 的 data-volume=\"$rawVolAttr\" 无效或超出 0..3.98（1.0 = 0 dB，3.98 = +12 dB）。",
+                            message = "<audio id=\"$trackId\"> 的 data-volume=\"$rawVolAttr\" 无效或超出 0..3.98（1.0 = 0 dB，3.98 = +12 dB）。",
                             fix = "请改为 0 到 3.98 之间的线性增益数字（例如 0.35 或 1.0）。",
                         ),
                     )
@@ -491,11 +519,22 @@ object StudioTimelineIr {
             val fadeIn = parseDurationMs(el.attr("data-fade-in")) ?: 0L
             val fadeOut = parseDurationMs(el.attr("data-fade-out")) ?: 0L
             val loop = el.hasAttr("loop") || el.attr("data-loop") == "true"
-            val autoDuck = el.attr("data-auto-duck") == "true"
+            val duckWindows = parseDuckWindowsAttr(
+                raw = el.attr("data-duck-windows"),
+                scope = "<audio id=\"$trackId\">",
+                issues = issues,
+            )
+            val autoDuck = el.attr("data-auto-duck") == "true" || duckWindows.isNotEmpty()
             val duckDb = el.attr("data-duck-db").toDoubleOrNull()?.coerceIn(-36.0, 0.0) ?: -14.0
+            val parsedAuto = parseAutomationRaw(
+                raw = el.attr("data-automation"),
+                scope = "<audio id=\"$trackId\">",
+                allowRate = false,
+                issues = issues,
+            )
             audioTracks.add(
                 AudioTrackIr(
-                    id = el.id().ifBlank { "audio_$idx" },
+                    id = trackId,
                     src = src,
                     timelineStartMs = startMs,
                     inMs = inMs,
@@ -507,9 +546,25 @@ object StudioTimelineIr {
                     loop = loop,
                     autoDuck = autoDuck,
                     duckDb = duckDb,
+                    duckWindowsMs = duckWindows,
+                    volumeAutomation = parsedAuto.volumePoints,
                 ),
             )
             if (durMs != null) declaredDurMs = max(declaredDurMs, startMs + durMs)
+        }
+
+        // Warn when desktop Web Audio data-fx-chain is declared (Media3 does not run Web Audio DSP nodes)
+        for (fxEl in doc.select("[data-fx-chain]")) {
+            val tag = fxEl.tagName().lowercase(Locale.US)
+            val fxId = fxEl.id().ifBlank { tag }
+            issues.add(
+                LintIssue(
+                    severity = "warning",
+                    rule = "unsupported-web-audio-fx",
+                    message = "<$tag id=\"$fxId\"> 使用了 data-fx-chain（桌面 Web Audio DSP 链），Android Media3 原生管线不支持 EQ/压限/混响/延迟滤镜节点，已忽略。",
+                    fix = "请改用 Media3 原生支持的 data-volume、data-fade-in/out、data-automation（volume/rate）、data-auto-duck/data-duck-windows，或 Timeline audioEffects（gain_curve/pitch/skip_silence/channel_mix/channel_map）。",
+                ),
+            )
         }
 
         // Optional override audioTracks
@@ -749,11 +804,18 @@ object StudioTimelineIr {
                     )
                 }
                 val explicitDurMs = optPositiveLong(obj, "durationMs")
-                val speedSegments = if (isImage) {
+                val clipAuto = parseAutomationFromJsonObject(
+                    containerObj = obj,
+                    scope = "clips[$i]",
+                    allowRate = !isImage,
+                    issues = issues,
+                )
+                val parsedSpeedSegments = if (isImage) {
                     emptyList()
                 } else {
                     StudioMedia3Effects.parseSpeedSegments(obj.optJSONArray("speedSegments"), "clips[$i].speedSegments", issues)
                 }
+                val speedSegments = if (parsedSpeedSegments.isNotEmpty()) parsedSpeedSegments else clipAuto.rateSegments
                 val outMs: Long? = when {
                     rawOutMs != null && rawOutMs > inMs -> rawOutMs
                     !isImage && explicitDurMs != null -> inMs + StudioMedia3Effects.mapOutputTimeToSourceMs(
@@ -823,6 +885,7 @@ object StudioTimelineIr {
                     zIndex = obj.optInt("zIndex", 0),
                     videoEffects = clipVideoEffects,
                     audioEffects = clipAudioEffects,
+                    volumeAutomation = clipAuto.volumePoints,
                 )
                 videoClips.add(clip)
                 cursorMs = max(cursorMs, clip.timelineStartMs + (durMs ?: 3000L))
@@ -1016,8 +1079,14 @@ object StudioTimelineIr {
                 obj.has("gain") && !obj.isNull("gain") -> obj.optDouble("gain", 1.0)
                 else -> obj.optDouble("volume", 1.0)
             }.takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 4f) ?: 1f
-            val duckWindows = parseDuckWindows(obj.optJSONArray("duckWindows"), i, issues)
+            val duckWindows = parseDuckWindows(obj.optJSONArray("duckWindows"), "audioTracks[$i]", issues)
             val trackAudioEffects = StudioMedia3Effects.parseAudioEffects(obj.optJSONArray("audioEffects"), "audioTracks[$i].audioEffects", issues)
+            val trackAuto = parseAutomationFromJsonObject(
+                containerObj = obj,
+                scope = "audioTracks[$i]",
+                allowRate = false,
+                issues = issues,
+            )
             out.add(
                 AudioTrackIr(
                     id = optNonNullString(obj, "id") ?: "audio_$i",
@@ -1034,15 +1103,229 @@ object StudioTimelineIr {
                     duckDb = obj.optDouble("duckDb", -14.0).takeIf { it.isFinite() }?.coerceIn(-36.0, 0.0) ?: -14.0,
                     duckWindowsMs = duckWindows,
                     audioEffects = trackAudioEffects,
+                    volumeAutomation = trackAuto.volumePoints,
                 ),
             )
         }
         return out
     }
 
+    private data class ParsedAutomation(
+        val volumePoints: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList(),
+        val rateSegments: List<StudioMedia3Effects.SpeedSegmentSpec> = emptyList(),
+    )
+
+    private fun parseAutomationRaw(
+        raw: String?,
+        scope: String,
+        allowRate: Boolean,
+        issues: MutableList<LintIssue>,
+    ): ParsedAutomation {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return ParsedAutomation()
+        return try {
+            if (text.startsWith("[")) {
+                ParsedAutomation(volumePoints = parseVolumeAutomationPoints(JSONArray(text), scope, issues))
+            } else {
+                parseAutomationEnvelopeObject(JSONObject(text), scope, allowRate, issues)
+            }
+        } catch (e: Exception) {
+            issues.add(
+                LintIssue(
+                    severity = "warning",
+                    rule = "invalid-automation",
+                    message = "$scope 的 data-automation JSON 解析失败：${e.message}，已忽略。",
+                    fix = """请传入有效 JSON，例如 {"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":1},{"t":2.5,"v":0.35}]}]}。""",
+                ),
+            )
+            ParsedAutomation()
+        }
+    }
+
+    private fun parseAutomationFromJsonObject(
+        containerObj: JSONObject,
+        scope: String,
+        allowRate: Boolean,
+        issues: MutableList<LintIssue>,
+    ): ParsedAutomation {
+        var volumePoints: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList()
+        var rateSegments: List<StudioMedia3Effects.SpeedSegmentSpec> = emptyList()
+        val autoVal = containerObj.opt("automation")
+        when (autoVal) {
+            is JSONObject -> {
+                val parsed = parseAutomationEnvelopeObject(autoVal, scope, allowRate, issues)
+                volumePoints = parsed.volumePoints
+                rateSegments = parsed.rateSegments
+            }
+            is String -> if (autoVal.isNotBlank()) {
+                val parsed = parseAutomationRaw(autoVal, scope, allowRate, issues)
+                volumePoints = parsed.volumePoints
+                rateSegments = parsed.rateSegments
+            }
+            is JSONArray -> {
+                volumePoints = parseVolumeAutomationPoints(autoVal, scope, issues)
+            }
+        }
+        if (volumePoints.isEmpty()) {
+            val volArr = containerObj.optJSONArray("volumeAutomation")
+            if (volArr != null) {
+                volumePoints = parseVolumeAutomationPoints(volArr, scope, issues)
+            }
+        }
+        return ParsedAutomation(volumePoints = volumePoints, rateSegments = rateSegments)
+    }
+
+    private fun parseAutomationEnvelopeObject(
+        obj: JSONObject,
+        scope: String,
+        allowRate: Boolean,
+        issues: MutableList<LintIssue>,
+    ): ParsedAutomation {
+        val lanes = obj.optJSONArray("lanes") ?: return ParsedAutomation()
+        var volumePoints: List<StudioMedia3Effects.VolumeAutomationPoint> = emptyList()
+        var rateSegments: List<StudioMedia3Effects.SpeedSegmentSpec> = emptyList()
+        for (li in 0 until lanes.length()) {
+            val lane = lanes.optJSONObject(li) ?: continue
+            val target = lane.optString("target", "").trim().lowercase(Locale.US)
+            val pointsArr = lane.optJSONArray("points")
+            when {
+                target == "volume" -> {
+                    volumePoints = parseVolumeAutomationPoints(pointsArr, "$scope.lanes[$li](volume)", issues)
+                }
+                target == "rate" -> {
+                    if (!allowRate) {
+                        issues.add(
+                            LintIssue(
+                                severity = "warning",
+                                rule = "unsupported-audio-rate-automation",
+                                message = "$scope 的 data-automation 包含 target=\"rate\"；<audio> 轨暂不支持变速曲线，已忽略（<video> 支持 rate 曲线）。",
+                            ),
+                        )
+                    } else if (pointsArr != null) {
+                        val ratePts = ArrayList<StudioMedia3Effects.RateAutomationPoint>(pointsArr.length())
+                        val limit = min(pointsArr.length(), 512)
+                        for (pi in 0 until limit) {
+                            val pt = pointsArr.optJSONObject(pi) ?: continue
+                            val timeMs = parseAutomationTimeMs(pt) ?: continue
+                            val vRaw = (pt.opt("v") as? Number ?: pt.opt("value") as? Number)?.toDouble() ?: continue
+                            if (!vRaw.isFinite() || vRaw <= 0.0) continue
+                            val curve = (pt.opt("curve") as? Number)?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f) ?: 0f
+                            ratePts.add(StudioMedia3Effects.RateAutomationPoint(timeMs = timeMs, rate = vRaw.toFloat().coerceIn(0.25f, 8f), curve = curve))
+                        }
+                        if (ratePts.isNotEmpty()) {
+                            rateSegments = StudioMedia3Effects.buildSpeedSegmentsFromRatePoints(ratePts)
+                        }
+                    }
+                }
+                target.startsWith("fx.") -> {
+                    issues.add(
+                        LintIssue(
+                            severity = "warning",
+                            rule = "unsupported-web-audio-fx",
+                            message = "$scope 的 data-automation 使用了桌面 Web Audio 目标 \"$target\"，Android Media3 原生管线不支持 fx.* 节点自动化，已忽略。",
+                            fix = "请改用 target=\"volume\" 或 target=\"rate\"（视频变速），或使用 Media3 原生 audioEffects。",
+                        ),
+                    )
+                }
+                target.isNotEmpty() -> {
+                    issues.add(
+                        LintIssue(
+                            severity = "warning",
+                            rule = "unsupported-automation-target",
+                            message = "$scope 的 data-automation 目标 \"$target\" 不受支持（支持 volume / rate），已忽略。",
+                        ),
+                    )
+                }
+            }
+        }
+        return ParsedAutomation(volumePoints = volumePoints, rateSegments = rateSegments)
+    }
+
+    private fun parseAutomationTimeMs(pt: JSONObject): Long? {
+        val msNum = pt.opt("timeMs") as? Number
+        if (msNum != null && msNum.toDouble().isFinite()) {
+            return msNum.toLong().coerceAtLeast(0L)
+        }
+        val tVal = pt.opt("t")
+        if (tVal is Number && tVal.toDouble().isFinite()) {
+            return (tVal.toDouble() * 1000.0).roundToLong().coerceAtLeast(0L)
+        }
+        if (tVal is String) {
+            return parseDurationMs(tVal)
+        }
+        return null
+    }
+
+    private fun parseVolumeAutomationPoints(
+        arr: JSONArray?,
+        scope: String,
+        issues: MutableList<LintIssue>,
+    ): List<StudioMedia3Effects.VolumeAutomationPoint> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        if (arr.length() > 512) {
+            issues.add(
+                LintIssue(
+                    severity = "warning",
+                    rule = "automation-points-truncated",
+                    message = "$scope 的音量自动化关键帧超过 512 个，已截断至前 512 个。",
+                ),
+            )
+        }
+        val limit = min(arr.length(), 512)
+        val out = ArrayList<StudioMedia3Effects.VolumeAutomationPoint>(limit)
+        var warnedBoostClamp = false
+        for (i in 0 until limit) {
+            val pt = arr.optJSONObject(i) ?: continue
+            val timeMs = parseAutomationTimeMs(pt) ?: continue
+            val vNum = (pt.opt("v") as? Number ?: pt.opt("value") as? Number)?.toDouble() ?: continue
+            if (!vNum.isFinite()) continue
+            if (vNum > 1.001 && !warnedBoostClamp) {
+                warnedBoostClamp = true
+                issues.add(
+                    LintIssue(
+                        severity = "warning",
+                        rule = "volume-automation-clamped",
+                        message = "$scope 的 volume 曲线点 v=$vNum 超出 0..1.0（Media3 GainProcessor 仅作 0..1.0 衰减），已钳位至 1.0；如需放大音量请设置在 data-volume / volume（0..3.98）。",
+                    ),
+                )
+            }
+            val curve = (pt.opt("curve") as? Number)?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f) ?: 0f
+            out.add(
+                StudioMedia3Effects.VolumeAutomationPoint(
+                    timeMs = timeMs,
+                    value = vNum.toFloat().coerceIn(0f, 1f),
+                    curve = curve,
+                ),
+            )
+        }
+        return out.sortedBy { it.timeMs }
+    }
+
+    private fun parseDuckWindowsAttr(
+        raw: String?,
+        scope: String,
+        issues: MutableList<LintIssue>,
+    ): List<LongRange> {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return emptyList()
+        return try {
+            parseDuckWindows(JSONArray(text), scope, issues)
+        } catch (e: Exception) {
+            issues.add(
+                LintIssue(
+                    severity = "warning",
+                    rule = "invalid-duck-window",
+                    message = "$scope 的 data-duck-windows JSON 解析失败：${e.message}，已忽略。",
+                    fix = "请传入毫秒区间数组，例如 [[1000,4000],[6000,8500]]。",
+                ),
+            )
+            emptyList()
+        }
+    }
+
     private fun parseDuckWindows(
         arr: JSONArray?,
-        trackIndex: Int,
+        scope: String,
         issues: MutableList<LintIssue>,
     ): List<LongRange> {
         if (arr == null) return emptyList()
@@ -1074,7 +1357,7 @@ object StudioTimelineIr {
                 LintIssue(
                     severity = "warning",
                     rule = "invalid-duck-window",
-                    message = "audioTracks[$trackIndex].duckWindows[$i] 格式无效（期望 [startMs, endMs] 或 {startMs, endMs} 且 0 <= startMs < endMs），已忽略。",
+                    message = "$scope.duckWindows[$i] 格式无效（期望 [startMs, endMs] 或 {startMs, endMs} 且 0 <= startMs < endMs），已忽略。",
                 ),
             )
         }

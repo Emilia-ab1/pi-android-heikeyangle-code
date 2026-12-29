@@ -529,6 +529,7 @@ object StudioSmartPlanner {
                     it.fadeInMs > 0L ||
                     it.fadeOutMs > 0L ||
                     it.audioEffects.isNotEmpty() ||
+                    it.volumeAutomation.isNotEmpty() ||
                     it.speedSegments.isNotEmpty()
             }
         val audioMimeCompatible = !ref.hasAudio ||

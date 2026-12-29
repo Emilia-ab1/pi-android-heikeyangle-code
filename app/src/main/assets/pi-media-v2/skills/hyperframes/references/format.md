@@ -81,7 +81,7 @@ The detail behind the contract in `SKILL.md`. Full references: `pimedia docs com
 | `data-media-start`                             | Offset into the source media (a trim)                                                               |
 | `data-playback-rate`                           | Constant speed, 0.1–10; speech 0.85–1.15 (`motion.md`)                                              |
 | `data-has-audio="true"`                        | A `<video>` keeps its own sound; a timed `<video>` with neither this nor `muted` fails lint         |
-| `data-volume`, `data-fade-in`, `data-fade-out` | Gain (1 = 0 dB, up to 3.98 = +12 dB) and edge fades; envelopes use `data-automation` (`media-audio-sfx`) |
+| `data-volume`, `data-fade-in`, `data-fade-out` | Gain (1 = 0 dB, up to 3.98 = +12 dB) and edge fades; `volume`/`rate` envelopes use `data-automation`, ducking uses `data-auto-duck` / `data-duck-db` / `data-duck-windows` (`media-audio-sfx`) |
 | `data-link`, `data-sync-origin`                | A video and audio edited as one (see Linked clips)                                                  |
 | `data-hidden`                                  | Hidden in preview and render; reversible                                                            |
 | `data-no-timeline`                             | On the root of a still composition: no timeline to wait for                                         |
@@ -117,7 +117,7 @@ The detail behind the contract in `SKILL.md`. Full references: `pimedia docs com
 - A fill on the composition root is dropped when the video has shader transitions or HDR media; put it on a full-bleed child.
 - `data-start="intro + 0.5"` starts after `intro` ends (spaces required). A typo, a missing id or a cycle silently resolves to 0, so snapshot what you time this way.
 - A clip nested inside another timed element counts its `data-start` from the composition, not from that element, and shows only while that element shows. `timeline` lists it under its parent and warns `never visible` when the windows miss (`lint`: `nested_clip_never_visible`).
-- `pimedia timeline --json` lists every clip by kind with `absStart`, `absEnd`, `file`, `src`, `playbackRate`, `nested`, `host` and `durationSource`: read it instead of opening every file. It reads one level of nesting (a deeper scene shows `children=unread`); `laneError` means a `data-automation` or `data-fx-chain` that doesn't parse.
+- `pimedia timeline --json` lists every clip by kind with `absStart`, `absEnd`, `file`, `src`, `playbackRate`, `nested`, `host` and `durationSource`: read it instead of opening every file. It reads one level of nesting (a deeper scene shows `children=unread`); `laneError` means a `data-automation` that doesn't parse (note: desktop Web Audio `data-fx-chain` is not supported on Android Media3).
 
 ## Adding media
 
