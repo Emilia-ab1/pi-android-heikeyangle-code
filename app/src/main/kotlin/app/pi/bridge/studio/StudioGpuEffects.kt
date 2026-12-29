@@ -2264,9 +2264,17 @@ void main() {
                     val unchangedRef = AtomicBoolean(false)
                     val frameError = AtomicReference<Throwable?>(null)
                     val videoFxRef = AtomicReference<String>("")
-                    if (!useBitmapAlphaOverlay && frameAvailable.getAndSet(false)) {
-                        // Drain any stale OES frame on the GL thread BEFORE issuing next seek
-                        runCatching { surfaceTexture.updateTexImage() }
+                    if (!useBitmapAlphaOverlay) {
+                        // Drain all queued stale OES frames on the GL thread BEFORE issuing next seek
+                        var staleCount = 0
+                        synchronized(frameLock) {
+                            if (frameAvailable.getAndSet(false) || pendingFrameCount.get() > 0) {
+                                staleCount = pendingFrameCount.getAndSet(0).coerceIn(1, 6)
+                            }
+                        }
+                        repeat(staleCount) {
+                            runCatching { surfaceTexture.updateTexImage() }
+                        }
                     }
                     postMainDelayed(0L) {
                         if (renderProcessDead.get() || released.get()) {
@@ -2397,18 +2405,20 @@ void main() {
                     if (useBitmapAlphaOverlay) {
                         uploadBitmapTo2dTextureIfDirty()
                     } else if (!unchangedRef.get()) {
+                        var toDrain = 1
                         synchronized(frameLock) {
                             if (!frameAvailable.get()) {
                                 // Wakes immediately (2-15ms) via SurfaceTexture.onFrameAvailable;
                                 // 200ms ceiling prevents heavy blur/SVG frames from grabbing stale textures.
                                 frameLock.wait(if (!hasRenderedOverlayFrame) 1500 else 200)
                             }
+                            frameAvailable.set(false)
+                            toDrain = pendingFrameCount.getAndSet(0).coerceIn(1, 6)
                         }
-                        frameAvailable.set(false)
-                        runCatching {
-                            surfaceTexture.updateTexImage()
-                            surfaceTexture.getTransformMatrix(stMatrix)
+                        repeat(toDrain) {
+                            runCatching { surfaceTexture.updateTexImage() }
                         }
+                        runCatching { surfaceTexture.getTransformMatrix(stMatrix) }
                         hasRenderedOverlayFrame = true
                     }
                 }
@@ -2801,7 +2811,11 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   var __piLastClipSig = null;
   var __piLastVisualSig = null;
   var __piDomRev = 0;
+  var __piAnyMutRev = 0;
   var __piAnimStructRev = 0;
+  var __piZeroAnimsCache = false;
+  var __piZeroAnimsMutRev = -1;
+  var __piZeroAnimsStructRev = -1;
   var __piVideoChainDirtyRev = 1;
   var __piVideoInFlow = false;
   var __piLastVideoAnimSig = '';
@@ -3024,19 +3038,24 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     return isNaN(v) ? null : v;
   }
   var __piTimedNodesCache = null;
+  var __piCompRootCache = null;
   var __piTimedNodesDirty = true;
+  var __piDynamicContentCache = false;
+  var __piDynamicContentDirty = true;
   function syncTimedClips(sec){
     var sig = '';
     try {
       if (__piDomObserver) { drainDomMutations(__piDomObserver.takeRecords()); }
       var nodes = __piTimedNodesCache;
-      if (!nodes || __piTimedNodesDirty) {
+      var root = __piCompRootCache;
+      if (!nodes || __piTimedNodesDirty || !__piDomObserver) {
         nodes = document.querySelectorAll('.clip[data-start], [data-clip-id][data-start], [data-scene-id][data-start], [data-start][data-duration], [data-start][data-end]');
+        root = document.querySelector('[data-composition-id]');
         __piTimedNodesCache = nodes;
+        __piCompRootCache = root;
         __piTimedNodesDirty = false;
       }
       if (!nodes || nodes.length === 0) return '';
-      var root = document.querySelector('[data-composition-id]');
       var totalDur = root ? parseSec(root.getAttribute('data-duration')) : null;
       var activeCount = 0;
       var entries = [];
@@ -3135,10 +3154,14 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
     for (var i = 0; i < records.length; i++) {
       var rec = records[i];
       if (rec.type === 'attributes') {
-        if (rec.target && rec.target.id === '__pi_tile_stamp') continue;
+        if (rec.target && (rec.target.id === '__pi_tile_stamp' || rec.target.id === '__pi_viz_nudge')) continue;
         var curVal = (rec.target && rec.target.getAttribute) ? rec.target.getAttribute(rec.attributeName) : null;
         if (curVal === rec.oldValue) continue;
+        __piAnyMutRev++;
         var attrName = rec.attributeName;
+        if (attrName === 'data-composition-id' || attrName === 'data-start' || attrName === 'data-duration' || attrName === 'data-end') {
+          __piTimedNodesDirty = true;
+        }
         if (__piTransparentBg) {
           if (attrName === 'class' || __piVideoInFlow || (rec.target && (rec.target.tagName === 'VIDEO' || rec.target.tagName === 'STYLE' || (rec.target.getElementsByTagName && rec.target.getElementsByTagName('video').length > 0)))) {
             __piVideoChainDirtyRev++;
@@ -3151,6 +3174,7 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         effectiveChanges++;
       } else if (rec.type === 'characterData') {
         if (rec.target && rec.target.nodeValue === rec.oldValue) continue;
+        __piAnyMutRev++;
         if (rec.target && rec.target.parentNode && rec.target.parentNode.tagName === 'STYLE') {
           __piAnimStructRev++;
           if (__piTransparentBg) __piVideoChainDirtyRev++;
@@ -3160,9 +3184,11 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
         var added = rec.addedNodes;
         var removed = rec.removedNodes;
         if ((!added || added.length === 0) && (!removed || removed.length === 0)) continue;
-        if (added && added.length === 1 && (!removed || removed.length === 0) && added[0] && added[0].id === '__pi_tile_stamp') continue;
+        if (added && added.length === 1 && (!removed || removed.length === 0) && added[0] && (added[0].id === '__pi_tile_stamp' || added[0].id === '__pi_viz_nudge')) continue;
+        __piAnyMutRev++;
         effectiveChanges++;
         __piTimedNodesDirty = true;
+        __piDynamicContentDirty = true;
         __piAnimStructRev++;
         if (__piTransparentBg) __piVideoChainDirtyRev++;
         if (added && added.length > 0 && !hasNewMedia) {
@@ -3231,16 +3257,20 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
   }
   function computeVisualFrameSig(clipSig){
     try {
+      if (__piDomObserver) {
+        drainDomMutations(__piDomObserver.takeRecords());
+      }
       // Never skip when imperative pixel buffers, SMIL/Lottie/Anime, or registered frame sources are present
-      if (document.querySelector('canvas, animate, animateTransform, animateMotion')) return null;
+      if (__piDynamicContentDirty || !__piDomObserver) {
+        __piDynamicContentCache = Boolean(document.querySelector('canvas, animate, animateTransform, animateMotion'));
+        __piDynamicContentDirty = false;
+      }
+      if (__piDynamicContentCache) return null;
       if (Array.isArray(window.__hfLottie) && window.__hfLottie.length > 0) return null;
       if (window.lottie && typeof window.lottie.getRegisteredAnimations === 'function' && window.lottie.getRegisteredAnimations().length > 0) return null;
       if (Array.isArray(window.__hfAnime) && window.__hfAnime.length > 0) return null;
       if (window.anime && Array.isArray(window.anime.running) && window.anime.running.length > 0) return null;
       if (window.__hfHasFrameSources && window.__hfHasFrameSources()) return null;
-      if (__piDomObserver) {
-        drainDomMutations(__piDomObserver.takeRecords());
-      }
       var parts = [clipSig, String(__piDomRev)];
       if (document.getAnimations) {
         var anims = Array.isArray(__piLastAnims) ? __piLastAnims : document.getAnimations();
@@ -4048,9 +4078,22 @@ ${willChangeRule}${transparentOverlayRules}.pi-hf-clip-hidden{display:none!impor
       var vAnimParts = [];
       __piLastAnims = null;
       try {
+        if (__piDomObserver) { drainDomMutations(__piDomObserver.takeRecords()); }
+        if (__piDomObserver && __piZeroAnimsCache && __piAnyMutRev === __piZeroAnimsMutRev && __piAnimStructRev === __piZeroAnimsStructRev) {
+          __piLastAnims = [];
+          __piLastVideoAnimSig = '';
+          return;
+        }
         if (document.getAnimations) {
           var anims = document.getAnimations();
           __piLastAnims = anims;
+          if (anims.length === 0 && __piDomObserver) {
+            __piZeroAnimsCache = true;
+            __piZeroAnimsMutRev = __piAnyMutRev;
+            __piZeroAnimsStructRev = __piAnimStructRev;
+          } else {
+            __piZeroAnimsCache = false;
+          }
           for (var i = 0; i < anims.length; i++) {
             try {
               var a = anims[i];

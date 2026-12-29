@@ -526,4 +526,24 @@ class StudioRenderOptimizationTest {
         assertTrue(injected.contains("document.images"))
         assertTrue(injected.contains("document.getElementsByTagName('video')"))
     }
+
+    @Test
+    fun `deterministic clock shim caches zero-animation and DOM queries without per-frame reflow scans`() {
+        val injected = StudioGpuEffects.injectDeterministicClockShim(
+            html = "<html><head></head><body><canvas id=\"c\"></canvas></body></html>",
+            authoredW = 1080,
+            authoredH = 1920,
+            renderW = 1080,
+            renderH = 1920,
+            transparentBg = false,
+            disableWillChange = true,
+            reportDirtyBand = false,
+        )
+        assertTrue(injected.contains("__piAnyMutRev"))
+        assertTrue(injected.contains("__piZeroAnimsCache"))
+        assertTrue(injected.contains("__piCompRootCache"))
+        assertTrue(injected.contains("__piDynamicContentCache"))
+        assertFalse(injected.contains("__piComputeNewAllocPressure"))
+        assertFalse(injected.contains("__piRefreshPressureCandidates"))
+    }
 }
